@@ -83,11 +83,12 @@ Every Chat and Story owns one first-class `Timeline`
 `timeline_commits`; `Chat`/`Story.timeline_id` mirrors the pointer).
 Timelines are **append-only and rewound by HEAD, never by deletion**:
 
-- **Commits** are chat turns, story beats, or `world_tick` system
-  commits. `append_commit` allocates `seq = head.seq + 1` under a
-  `UniqueConstraint(timeline_id, seq)`; `seal_commit` preserves the
-  append-time snapshot on the parent. A commit is sealed once its
-  snapshot is final.
+- **Commits** record turns, actions, movements and system markers. Each
+  life has a `play_version` as well as a HEAD. Submit the version you saw:
+  an intervening action or rewind, even a return to the same commit,
+  invalidates the old version. A `409 WORLD_CONFLICT` requires rechecking
+  the scene, not an automatic retry. A superseded generated reply stays
+  on its job but cannot advance a different moment.
 - **Rewind** (`POST /timelines/{id}/rewind`) moves `head_commit_id` to an
   ancestor and restores the nearest ancestor snapshot
   (`snapshot_at`, first-parent walk; `(None, None)` means the snapshot
@@ -122,176 +123,70 @@ migration 128's `_pos`; chat sampler/coordinate fields and config
 truth: the phase derives from the tick in `append_commit`/`seal_commit`
 and in the updater (an `HH:MM` `story_time` label derives a tick the
 same way), and `format_clock_tick(day, tick)` is the canonical display.
-Two writers advance the clock:
-
-- **Manual world tick** (`POST /world-vault/onboarding/world-tick/{world_id}`,
-  `run_world_tick`): an LLM advances the clock, writes `npc_whereabouts`
-  into the world snapshot (never into shared Character rows), and
-  appends a sealed `world_tick` commit.
-- **Silent phase-crossing tick** (the turn path, `updater_service`):
-  when a turn lands on a `calendar.tick_phases` phase, a tick commit is
-  appended with no LLM call.
-
-A tick **never appends over a rewound HEAD**: the snapshot and clock
-still advance, the commit append is skipped (a `seq` collision is caught
-in a savepoint and logged `world_tick_commit_append_failed`, never
-500ing the tick), and the next send auto-forks. Timeline rewind/fork and
-world ticks emit **no events** — clients refresh by invalidation/poll.
+The clock runs in fictional time. Dialogue costs five ticks, a prose
+beat fifteen unless timed explicitly. A simultaneous cutaway, inspection,
+opening a drawer and revisiting a scene cost nothing. A passage and its
+continuation share one interval. A phase marker is not another advance.
 
 ## World Architect analyze enrichment
 
-`world_onboarding_service._synthesize_card_blueprint` (behind
-`POST /world-vault/onboarding/analyze-card` and
-`analyze-existing-character`) never fails the import: every LLM pass keeps
-its heuristic/empty fallback on failure. The deterministic packed-split
-(`_split_packed_description`) runs first when personality or scenario is
-empty — `personality`/`traits:`/`temperament:`/`demeanour:` label lines and
-`[Scenario: …]` blocks are lifted into the dedicated fields (scenario kept if
-≥20 chars, caps 2000; the description itself is kept whole). Per-field prose
-passes (`_run_field_text`) then fill still-sparse fields, each with its own
-prompt and a budget from `effective_limits(session, "world_onboarding")`
-`max_output_tokens` clamped to floor/cap (≤0 or error → 2000):
+A card has one shared premise and potentially incompatible openings.
+`POST /world-vault/onboarding/analyze-card` returns a draft, not a saved
+world. The draft keeps source text, original greetings, metadata and
+embedded lore separate from optional suggestions. Expansion follows the
+scale of the premise: a household needs everyday objects and obligations,
+not a mandatory political system. If a provider fails, edit the remaining
+proposals and warnings in the preview. Basic import skips this expansion.
 
-- **Gates:** personality <120 chars (non-world cards only), scenario <120,
-  world description <300, location row description <180 **or** atmosphere
-  <40 (≤6 improved rows; the pass returns `DESCRIPTION:`/`ATMOSPHERE:` lines,
-  description replaced only if longer, capped 900; atmosphere capped 300),
-  `mes_example` empty. Replacements are capped at 3000 chars.
-- **Retries:** prose passes run temp 0.4, retry once at 0.7 on an
-  empty/thin reply, keeping the longest and breaking at ≥120 chars — but a
-  **timeout is never retried** (the paid call may already be billed; the
-  `"timeout"` engine label breaks the loop). The blueprint JSON retries
-  once (temp 0.1, compact-output reminder) before degrading to heuristics.
-  The lore-synthesis JSON pass does not retry. The individual-field route
-  (`enrich-field`) now runs through the same `_run_field_text` helper
-  (floor 800); the `field_enrich` role registration in `llm_router` is
-  inert documentation — the live path uses `kind="world_onboarding"`.
-- **Budgets:** `_field_token_budget` (overhaul) strictly follows the
-  resolved model's `effective_limits().max_output_tokens` with **no
-  artificial ceiling** unless a caller passes `cap:`; a zero/unresolved
-  budget falls back to **16384**. The blueprint pass uses `floor=4096`;
-  field floors are 800 (locations 600, stage visual 500, lore 1200,
-  schedules 1000–2400) applied as `max(floor, budget)` (or
-  `max(floor, min(budget, cap))` when a cap is passed). The
-  `ai.enrichmentMaxOutputTokens` leaf is now a **pipeline-default
-  sentinel** (default `0`; schema `min 0 / max 32768`, validation
-  0–1048576) — the only backend reader now reads `depth`/`use_vision`/
-  `temperature` from the enrichment settings, not the token leaf. Field
-  temperatures come from `enrichmentTemperature` (default 0.35) except the
-  `_run_field_text` 0.4/0.7 retry pair. Depth: `fast` skips the per-field
-  fills and the dedicated schedules pass (the main blueprint pass still
-  runs); `deep` additionally creates secondary-NPC character rows at
-  commit. Structured calls run through `services/structured_llm.py`
-  (`run_structured_json`, 180 s default timeout, 1 repair pass at temp
-  0.15, previous output capped at 12000 chars) under a process-wide
-  concurrency semaphore of 3 (`pipeline_limits.py`, 2026-12-14 A-2).
-- **Lore synthesis** (only when the card carries no embedded book) creates a
-  `"{world} Lorebook"` with up to 6 entries (content capped 1200) and keeps
-  `category`/`tags`/`secondary_keys` through `commit_world_blueprint` into
-  `LorebookEntry`. Caveat: the synthesis prompt only asks for
-  keys/category/content, so `tags`/`secondary_keys` are almost always `[]`,
-  and embedded-book metadata is still dropped in the blueprint build
-  (`docs/.audit/docs-audit-2026-12-10.md` §4).
+`POST /world-vault/onboarding/review-card` checks the selected rows, links,
+clock and playable opening without another model call. Warnings do not
+block creation. Each opening specifies its own persona, place, tick,
+confirmed cast, objects and plans. The selected primary supplies the exact
+start for Create & play. Saving and then launching that same scenario uses
+the same start. Bulk confirmation saves one independent world per checked,
+ready card; a failed card can be repaired without resubmitting the others.
 
-This enrichment is World Architect-only (analyze/commit flow); a plain
-`POST /characters/import` stays deterministic-only. See
-`docs/sillytavern-compatibility.md` for the card-boundary view.
+For an **existing** world, `POST /worlds/{id}/re-enrich` only previews
+additions. The default looks for gaps without AI; `use_ai: true` opts into
+provider suggestions. Review dependencies and send accepted proposals to
+`POST /worlds/{id}/re-enrich/apply`. A stale review requires a fresh
+preview. A new life starts with accepted additions. An existing life sees
+its own `world_revision` until **Introduce here**; that is a reversible
+event in that life, not a change to earlier moments or siblings. This is
+separate from Full Reroll.
 
 ## Living world: presence, travel, snapshots, merge
 
-`services/living_world_service.py` (plus `timeline_service` additions)
-makes a world's cast, places, and clocks queryable instead of implicit:
-
-- **Presence** (`GET /worlds/{id}/presence`, `resolve_world_presence`):
-  the query tick clamps to `[0, ticks_per_day)` (never errors), else the
-  phase snaps to its tick, else the first calendar phase. Per character,
-  precedence is (1) a live `state_snapshot["npc_whereabouts"][name]`
-  override, (2) the first matching `schedule` slot — phase-name match wins
-  outright, else a `start_tick`/`end_tick` range with overnight wrap
-  (`start == end` = all day) — (3) `default_location` by name, else
-  roaming. `presence_kind` is reported but never filters anyone out, and
-  schedule `probability` is never read. The chat prompt injects a
-  `world_presence` section (≤10 present characters; failures swallowed at
-  debug) and an "Off-screen whereabouts" line from `npc_whereabouts`.
-- **Travel** (`GET /worlds/{id}/travel-path`, `POST /timelines/{id}/travel`):
-  Dijkstra over `WorldEdge(connects_to)` in one world. Edge cost is
-  `max(1, int(edge_metadata.travel_ticks or 30))`; reverse edges are added
-  unless `one_way` is truthy (`bidirectional` metadata written at commit is
-  ignored here). Unreachable pairs return a flat 45-tick direct hop rather
-  than an error, and executing travel to one still moves the clock.
-  `execute_world_travel` resolves the from-location (owner `location_id` →
-  head commit → timeline start, else a synthetic hop), advances the clock
-  via `timeline_service.advance_ticks`, caps the owner's `chronology_log`
-  at the last 50 entries, updates the chat (location/time/snapshot) or
-  story (snapshot + `location_ids`), and appends a sealed `travel` commit
-  — plus a sealed `world_tick` commit when the phase crossing lands on a
-  `tick_phases` phase. A rewound timeline refuses (**400**). **Travel is
-  idempotent at the tip** (overhaul): a repeat call when the timeline is
-  already at the destination appends neither a commit nor a clock advance,
-  and the route honours the optional `Idempotency-Key` header (deduped via
-  `infrastructure.request_dedup`, scoped by timeline + destination).
-  **Merge is not idempotent**: re-executing appends a fresh merge commit.
-- **Time-jump** (`POST /timelines/{id}/time-jump`, `append_time_jump`):
-  sets the clock in either direction (tick beats phase; neither keeps the
-  head tick), refuses rewound timelines, and appends a sealed `time_jump`
-  commit. Only **chat** timelines rewrite the owner's live
-  `state_snapshot.world_clock` (and gain a SYSTEM transcript message);
-  story timelines store `snapshot_after=None` and leave the Story row
-  untouched — a story time-jump is a timeline fact, not a story-state fact.
-- **Merge** (`merge/preview`, `merge`, `preview/execute_timeline_merge`):
-  two-parent Git-style merge with `target_wins`/`source_wins`. Snapshot
-  reconcile unions inventory, quests and relationships (case-insensitive
-  dedupe; relationships conflict-free, `source_wins` replaces), resolves
-  the 8 scalar keys (mood/activity/outfit/relationship_status/tone/
-  condition/weather/social_status) by strategy with conflicts recorded,
-  takes the source clock only under `source_wins`, dedupes chronology by
-  `(day, event)` capped at 50 — and **drops every other source-only key**
-  (the merged snapshot starts as a deepcopy of the target). Execute
-  refuses a rewound target, optionally writes a canon `LorebookEntry`
-  (`record_canon`; failure is swallowed to `journal_entry_id: null`), and
-  appends the sealed `kind="merge"` commit with both parents. Cross-world
-  merges require a crossover grant in either direction.
-- **Graph** (`GET /worlds/{id}/timeline-graph`,
-  `build_world_timeline_graph`): ≤100 timelines (oldest first), last N
-  commits each (route clamps N to 10–300), fork edges from
-  `forked_from_commit` and merge edges from `parent_commit_ids[1]`.
-- **Story Statekeeper** (migration 131): stories carry `state_snapshot` +
-  `statekeeper_enabled` like chats. On `story_continue` completion,
-  `enqueue_story_state_updater_if_needed` gates on prose length + keyword
-  patterns (`infer_story_beat_gates`) and enqueues a paid `state_updater`
-  job (temp 0.2, ≤600 tokens); `apply_story_updater_result` applies
-  location (auto-creating a tagged `Location` in the story's world), clock
-  (`HH:MM` → tick only when `minutes_per_hour == 60`; positive day deltas
-  only), 9 scalars (**only these respect `locked_fields`** —
-  relationships/lore/location/clock ignore locks), inventory/quests,
-  relationships (affinity clamped 0–100) and ≤3 auto-discovered lore
-  entries, then stamps the head commit's nested snapshot and appends a
-  phase-crossing `world_tick` commit. Stamp failure rolls back after the
-  story row committed — partial state is possible. Chat↔story handoff
-  deep-copies the snapshot in both directions; no story-rewind snapshot
-  restore path was found at HEAD.
-- **World tick cast**: `place` characters are excluded from the tick cast
-  (first 8 actors; `[entity]`/`[place]` prompt suffixes), `entity`
-  whereabouts persist as `{station, …}` instead of `{location, …}`, and a
-  tick over a rewound timeline auto-forks the chat at the head commit
-  (fork failure degrades to the old in-place advance with no commit;
-  the response gains `forked_chat_id`).
-- **Onboarding synthesis** (living-world half): presence kinds classify
-  as `person|entity|place` (`_detect_presence_kind`: marker phrases force
-  `entity`; LLM `place` downgrades to `person` without a world marker;
-  long low-pronoun world-shaped text → `place`). Calendars normalise via
-  `_normalize_blueprint_calendar` (hour-slip start_ticks scaled by
-  `minutes_per_hour` when `minutes_per_hour ≥ 30`, then `resolve_calendar`;
-  missing → genre seed). Location graphs get coordinates (primary at
-  0.5/0.5, satellites on a clamped ring) and connections (`travel_ticks`
-  clamped 5–240, default 25; isolated locations get hub edges). NPC
-  schedules rotate locations by phase (entities everywhere at p=1.0,
-  persons rotated at p=0.9; raw LLM probability ignored at build).
-  `enrich_blueprint_stage` re-runs one stage on demand and recomputes the
-  13-check `completeness`. Caveat: onboarding writes
-  `art_prompts.banner_prompt` while `generate_world_art` reads
-  `cover_prompt` first — stored banner prompts currently fall back to the
-  template (`docs/.audit/docs-audit-2026-12-11.md` §4).
+- **Resume** favors the last intentionally played life. Looking at another
+  path, a background result and editing the world do not change it. Older
+  lives without play timestamps use a best-effort selection. A shared
+  Chat and Story restore from the same moment; conflicting legacy place
+  text stays unlinked until corrected instead of suggesting a false route.
+- **Scene** (`GET /timelines/{id}/scene`) defaults to Play. It returns the
+  selected moment, confirmed company, reachable options, conditions,
+  known threads and visible history. `before_seq` pages back. Director
+  shows private evidence as well. These are narrative viewpoints, not
+  authentication. A schedule is an expectation, not proof of presence.
+  An interface bound to the persona follows them but isn't a witness.
+- **Act and Wait** (`/act`, `/pulse`) allow rule-checked object actions
+  and passage of time without a provider. Portable items have one holder;
+  a damaged fixture stays damaged until repaired. Plans compete for travel
+  time, access and possession. A blocked meeting cannot deliver an item.
+  One shared judgment can resolve uncertain actions in an interval;
+  unavailable validation of a live passage leaves it unpublished.
+- **Travel** (`/travel`) starts from the resolved place and follows open
+  connections in their permitted direction. Only confirmed companions
+  can come along. Arriving again costs nothing. On a rewound path use
+  `/fork-here` before travelling. **Time-jump** sets the clock directly in
+  Director instead of replaying crossed schedules and deadlines.
+- **Knowledge** follows witnesses and explicit disclosures. Telling a
+  person a fact does not reveal the original private passage. Book-only
+  prose is literary text, not an event. Corrections require a reason,
+  preserve the earlier moment and spend no fictional time.
+- **Merge** combines two histories with `target_wins` or `source_wins`;
+  it does not adopt a newer catalog on behalf of the target. Cross-world
+  merges need a crossover grant. `GET /worlds/{id}/timeline-graph`
+  shows the technical fork and merge relationships.
 
 ## Config
 
@@ -369,6 +264,10 @@ Chronicler/Lorekeeper `agent_profiles`;
 and the Lore Overseer Judge agent — the RAG Studio / episodic-compression
 surface;
 `136_persona_avatar_path` adds `personas.avatar_path VARCHAR` (guarded).
+
+`141_living_worlds` adds last-played timestamps and play versions, scoped
+commit events, episode audiences and the accepted enrichment revisions.
+It does not rewrite old transcripts or snapshots.
 
 ## Background tasks and lifecycle
 

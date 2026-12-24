@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXPERT_TOOLS } from '../constants/navigation';
@@ -11,8 +11,18 @@ import RoleplayWorkspace from './RoleplayWorkspace';
 // the page a world that the (deleted) `/api/v2/campaigns` route could never
 // return — the count card read 1 in tests and 0 in the product, and no test
 // could tell the difference.
-const mockApi = vi.hoisted(() => ({ get: vi.fn() }));
+const mockApi = vi.hoisted(() => ({ get: vi.fn(), worlds: [] }));
 vi.mock('../api', () => ({ api: mockApi }));
+
+vi.mock('../components/chat/EnterWorldModal', () => ({
+    default: ({ isOpen, initialWorldId, initialMode }) => isOpen ? (
+        <div role="dialog" aria-label="Enter World" data-world-id={initialWorldId || ''} data-mode={initialMode} />
+    ) : null,
+}));
+function PathProbe() {
+    const { pathname, search } = useLocation();
+    return <div data-testid="route">{pathname}{search}</div>;
+}
 
 vi.mock('../hooks/useChats', () => ({
     useChats: () => ({
@@ -52,7 +62,17 @@ vi.mock('../components/onboarding/OnboardingWizard', async () => {
 describe('RoleplayWorkspace', () => {
     beforeEach(() => {
         localStorage.setItem('tnhfantasy_setup_complete', 'true');
-        mockApi.get.mockResolvedValue([{ id: 'world-1', name: 'Emberfall' }]);
+        mockApi.worlds = [{
+            id: 'world-1',
+            name: 'Emberfall',
+            calendar: { phases: [{ name: 'Dawn', start_tick: 0 }, { name: 'Morning', start_tick: 360 }] },
+            resume: {
+                timeline_id: 'timeline-chat', chat_id: 'chat-1', story_id: null,
+                name: 'Day Four', persona_name: 'Mira', day: 4, tick: 360,
+                phase: 'Morning', location: 'Blue Room', played_at: '2026-01-03T00:00:00Z', approximate: false,
+            },
+        }];
+        mockApi.get.mockImplementation((url) => Promise.resolve(url === '/api/v2/worlds' ? mockApi.worlds : []));
     });
 
     function renderWorkspace() {
@@ -61,21 +81,50 @@ describe('RoleplayWorkspace', () => {
             <QueryClientProvider client={queryClient}>
                 <MemoryRouter>
                     <RoleplayWorkspace />
+                    <PathProbe />
                 </MemoryRouter>
             </QueryClientProvider>,
         );
     }
 
-    it('offers simple entry points and recent sessions', async () => {
+    it('resumes the world life with the latest intentional play, not the most recently updated session', async () => {
         renderWorkspace();
 
-        // The newest session (the story, Jan 2) is the resume hero; the chat
-        // appears in the recent strip and its world card.
-        expect(screen.getByRole('button', { name: /Continue — A Small Beginning/i })).toBeInTheDocument();
+        // The Story list item was updated after the Chronicle, but the server's
+        // intentional-play projection selects the Chronicle's later-lived run.
+        const continueButton = await screen.findByRole('button', { name: /Continue — Day Four/i });
+        const hero = within(continueButton.closest('section'));
+        expect(hero.getByText(/As Mira · Day Four · Blue Room/)).toBeInTheDocument();
+        expect(hero.getByText(/Day 4 · 06:00 · Morning/)).toBeInTheDocument();
+        expect(screen.getByText('A Small Beginning')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /New Chronicle/i })).toBeInTheDocument();
-        expect(screen.getAllByRole('button', { name: /Write Prose/i }).length).toBeGreaterThanOrEqual(1);
-        expect(screen.getByText('The First Meeting')).toBeInTheDocument();
-        expect(await screen.findByText(/Emberfall/)).toBeInTheDocument();
+
+        fireEvent.click(continueButton);
+        expect(screen.getByTestId('route')).toHaveTextContent('/chat/chat-1');
+    });
+
+    it('writes prose into the selected world run instead of creating another Chronicle', async () => {
+        renderWorkspace();
+        const card = await screen.findByTestId('landing-world-world-1');
+        fireEvent.click(within(card).getByRole('button', { name: /write prose/i }));
+        expect(screen.getByTestId('route')).toHaveTextContent('/chat/chat-1?mode=write');
+    });
+    it('routes the global prose shortcut into the selected run', async () => {
+        renderWorkspace();
+        await screen.findByRole('button', { name: /Continue — Day Four/i });
+        fireEvent.click(screen.getAllByRole('button', { name: /^Write Prose$/i })[0]);
+        expect(screen.getByTestId('route')).toHaveTextContent('/chat/chat-1?mode=write');
+    });
+    it('opens a new run from the explicit Home New life action when there is no resume owner', async () => {
+        mockApi.worlds = [{ id: 'world-1', name: 'Emberfall' }];
+        renderWorkspace();
+        const card = await screen.findByTestId('landing-world-world-1');
+
+        expect(screen.queryByRole('button', { name: /Continue —/i })).not.toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: /New life/i }));
+        const dialog = await screen.findByRole('dialog', { name: 'Enter World' });
+        expect(dialog).toHaveAttribute('data-world-id', 'world-1');
+        expect(dialog).toHaveAttribute('data-mode', 'chat');
     });
 
     // The CountCard read `0` forever because it counted a 404. This asserts the

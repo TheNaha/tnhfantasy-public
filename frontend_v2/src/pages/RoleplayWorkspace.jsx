@@ -23,6 +23,7 @@ import { useCharacters } from '../hooks/useCharacters';
 import { useWorldVaultDashboard } from '../hooks/useWorldVaultSearch';
 import { useProvidersHealth } from '../hooks/useLLMProviderStatus';
 import OnboardingWizard from '../components/onboarding/OnboardingWizard';
+import EnterWorldModal from '../components/chat/EnterWorldModal';
 import { QueryErrorState } from '../components/common/QueryState';
 import RoleplayPageShell from '../components/RoleplayPageShell';
 import { parseGalleryDate } from '../utils/dateTime';
@@ -33,10 +34,27 @@ import { EXPERT_TOOLS } from '../constants/navigation';
 import { resolveArtUrl } from '../utils/assetUrl';
 import { useWorldAmbientTint } from '../utils/worldAmbient';
 import { withViewTransition } from '../utils/viewTransition';
+import { ownerPath } from '../utils/chronicleRoute';
 
 const charAvatarUrl = (charId) => (charId ? `/api/v2/characters/${charId}/avatar` : null);
 
 const asList = (value) => Array.isArray(value) ? value : (value?.chats || value?.stories || value?.worlds || []);
+
+const resumeRunForWorld = (world) => {
+    const run = world?.resume;
+    const to = ownerPath(run);
+    if (!run?.played_at || !to) return null;
+    return {
+        ...run,
+        id: run.chat_id || run.story_id,
+        world_id: world.id,
+        world_name: world.name,
+        kind: run.chat_id ? 'chat' : 'story',
+        to,
+        icon: run.chat_id ? MessageSquare : BookOpen,
+        color: run.chat_id ? 'text-purple-300' : 'text-amber-300',
+    };
+};
 
 const formatUpdated = (value) => {
     if (!value) return 'Recently';
@@ -65,6 +83,7 @@ const worldAccent = (name) => {
 export default function RoleplayWorkspace() {
     const navigate = useNavigate();
     const [showExpertTools, setShowExpertTools] = useState(false);
+    const [enterWorldConfig, setEnterWorldConfig] = useState(null);
     // The first-run wizard is hosted here, not on /hub. This page is the only
     // front door (`/` redirects here) and /hub had no link pointing at it from
     // anywhere, so a new user was guaranteed to never see onboarding. The
@@ -122,25 +141,34 @@ export default function RoleplayWorkspace() {
 
     const sessions = useMemo(() => {
         return [
-            ...chats.map((item) => ({ ...item, kind: 'chat', to: `/chat/${item.id}`, icon: MessageSquare, color: 'text-purple-300' })),
-            ...stories.map((item) => ({ ...item, kind: 'story', to: `/story/${item.id}`, icon: BookOpen, color: 'text-amber-300' })),
+            ...chats.map((item) => ({ ...item, kind: 'chat', to: ownerPath({ chat_id: item.id }), icon: MessageSquare, color: 'text-purple-300' })),
+            ...stories.map((item) => ({ ...item, kind: 'story', to: ownerPath({ story_id: item.id }), icon: BookOpen, color: 'text-amber-300' })),
         ]
             .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0));
     }, [chats, stories]);
 
-    const heroSession = sessions[0] || null;
-    const recentSessions = sessions.slice(1, 7);
+    // The server's resume projection is the only source of play recency. Chat
+    // and Story list timestamps also move for inspection and background work.
+    const heroSession = useMemo(
+        () => worlds
+            .map(resumeRunForWorld)
+            .filter(Boolean)
+            .sort((a, b) => new Date(b.played_at) - new Date(a.played_at))[0] || null,
+        [worlds]
+    );
+    const heroOwnerId = heroSession?.chat_id || heroSession?.story_id;
+    const recentSessions = sessions.filter((session) => session.id !== heroOwnerId).slice(0, 6);
     const activeHeroWorld = useMemo(
-        () => (heroSession ? worlds.find((w) => w.id === (heroSession.world_id || bucketId)) : null),
-        [heroSession, worlds, bucketId]
+        () => (heroSession ? worlds.find((w) => w.id === heroSession.world_id) : null),
+        [heroSession, worlds]
     );
     const activeHeroBanner = resolveArtUrl(
         activeHeroWorld?.resolved_cover_image_path || activeHeroWorld?.cover_image_path
     );
     useWorldAmbientTint(activeHeroBanner, activeHeroWorld?.name || '');
 
-    // World-first grouping: every world gets a card; its latest session (chat
-    // or story) supplies the ribbon clock. The bucket sorts last.
+    // World-first grouping: each card's resume owner comes from the server's
+    // intentional-play projection. Recent sessions remain a separate list.
     const worldCards = useMemo(() => {
         const byWorld = new Map();
         for (const s of sessions) {
@@ -150,20 +178,20 @@ export default function RoleplayWorkspace() {
         }
         const cards = worlds.map((w) => {
             const members = byWorld.get(w.id) || [];
-            return { world: w, sessions: members, latest: members[0] || null };
+            return { world: w, sessions: members, latest: resumeRunForWorld(w) };
         });
         // Sessions whose world row didn't load still deserve a strip.
         for (const [wid, members] of byWorld) {
             if (!worlds.some((w) => w.id === wid)) {
-                cards.push({ world: { id: wid, name: wid === bucketId ? 'Freeform / shared' : 'Unknown world' }, sessions: members, latest: members[0] || null });
+                cards.push({ world: { id: wid, name: wid === bucketId ? 'Freeform / shared' : 'Unknown world' }, sessions: members, latest: null });
             }
         }
         return cards.sort((a, b) => {
             const aBucket = a.world.is_shared_bucket || a.world.id === bucketId;
             const bBucket = b.world.is_shared_bucket || b.world.id === bucketId;
             if (aBucket !== bBucket) return aBucket ? 1 : -1;
-            const at = new Date(a.latest?.updated_at || a.latest?.created_at || 0);
-            const bt = new Date(b.latest?.updated_at || b.latest?.created_at || 0);
+            const at = new Date(a.latest?.played_at || a.world.created_at || 0);
+            const bt = new Date(b.latest?.played_at || b.world.created_at || 0);
             return bt - at;
         });
     }, [worlds, sessions, bucketId]);
@@ -179,23 +207,24 @@ export default function RoleplayWorkspace() {
 
     const counts = vault?.counts || {};
 
-    const clockLabelFor = (session) => {
+    const clockLabelFor = (session, knownWorld = null) => {
         if (!session) return null;
-        const world = worlds.find((w) => w.id === (session.world_id || bucketId));
+        const world = knownWorld || worlds.find((w) => w.id === (session.world_id || bucketId));
         const cal = resolveCalendar(world || null);
-        const wc = session.state_snapshot?.world_clock;
-        if (wc && typeof wc === 'object' && (wc.day != null || wc.tick != null || wc.time_of_day)) {
-            return formatWorldClock(cal, wc.day || 1, wc.tick ?? null, wc.time_of_day);
-        }
-        return null;
+        const wc = session.world_clock || session.state_snapshot?.world_clock || {};
+        const day = session.day ?? wc.day;
+        const tick = session.tick ?? wc.tick;
+        const phase = session.phase ?? wc.phase ?? session.start_phase;
+        if (day == null && tick == null && !phase) return null;
+        return formatWorldClock(cal, day ?? 1, tick ?? null, phase);
     };
 
     const resumeInWorld = (card) => {
-        if (card.latest) {
-            navigate(card.latest.kind === 'chat' ? `/chat/${card.latest.id}` : `/story/${card.latest.id}`);
+        if (card.latest?.to) {
+            navigate(card.latest.to);
             return;
         }
-        navigate('/chat', { state: { newChat: true, worldId: card.world.id } });
+        setEnterWorldConfig({ worldId: card.world.id, mode: 'chat' });
     };
 
     return (
@@ -206,13 +235,15 @@ export default function RoleplayWorkspace() {
             maxWidth="max-w-7xl"
         >
             <div className="space-y-8">
-                {/* Resume hero — the most recent session, one click back in. */}
-                {!isLoading && !sessionsError && heroSession && (() => {
-                    const heroWorld = worlds.find((w) => w.id === (heroSession.world_id || bucketId));
+                {/* Resume the most recently played life, one click back in. */}
+                {!isLoading && !sessionsError && !worldError && !worldsQuery.isLoading && heroSession && (() => {
+                    const heroWorld = activeHeroWorld;
                     const heroBanner = resolveArtUrl(heroWorld?.resolved_cover_image_path || heroWorld?.cover_image_path);
                     const heroAvatar = charHasAvatar.has(heroSession.character_id)
                         ? charAvatarUrl(heroSession.character_id)
                         : null;
+                    const heroClock = clockLabelFor(heroSession, heroWorld);
+                    const heroLocation = heroSession.location || heroSession.world_clock?.location || heroSession.story_location;
                     return (
                         <section
                             aria-label="Continue where you left off"
@@ -246,26 +277,28 @@ export default function RoleplayWorkspace() {
                                 )}
                                 <div className="min-w-0 flex-1">
                                     <div className="mb-1 flex flex-wrap items-center gap-2 text-2xs font-semibold uppercase tracking-[0.18em] text-[var(--atelier-accent)]">
-                                        Continue · {heroSession.kind === 'chat' ? 'Chronicle' : 'Legacy Story'}
-                                        {clockLabelFor(heroSession) && (
-                                            <span className="normal-case tracking-normal text-[var(--atelier-text-secondary)]">· {clockLabelFor(heroSession)}</span>
+                                        Continue · {heroSession.world_name || 'World'}
+                                        {heroClock && (
+                                            <span className="normal-case tracking-normal text-[var(--atelier-text-secondary)]">· {heroClock}</span>
                                         )}
                                     </div>
                                     <h2 className="truncate font-display text-2xl font-semibold text-[var(--atelier-text)] sm:text-3xl">
                                         {heroSession.name || heroSession.title || 'Untitled session'}
                                     </h2>
                                     <p className="mt-1 text-sm text-[var(--atelier-text-secondary)]">
-                                        {heroSession.story_location ? `${heroSession.story_location} · ` : ''}
-                                        Last touched {formatUpdated(heroSession.updated_at || heroSession.created_at)}
+                                        As {heroSession.persona_name || 'Traveler'}
+                                        {heroSession.name ? ` · ${heroSession.name}` : ''}
+                                        {heroLocation ? ` · ${heroLocation}` : ''}
+                                        {heroSession.approximate ? ' · Approximate scene' : ''}
                                     </p>
                                 </div>
                                 <button
                                     type="button"
-                                    onClick={() => withViewTransition(() => navigate(heroSession.to))}
+                                    onClick={() => withViewTransition(() => navigate(ownerPath(heroSession)))}
                                     className="no-touch-padding inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--atelier-accent-solid)] px-5 py-3 text-sm font-semibold text-[var(--atelier-accent-text)] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] shadow-lg cursor-pointer"
                                 >
                                     <MessageSquare size={17} aria-hidden="true" />
-                                    Continue — {heroSession.name || heroSession.title || 'session'}
+                                    Continue — {heroSession.name || heroWorld?.name || 'world'}
                                 </button>
                             </div>
                         </section>
@@ -283,7 +316,7 @@ export default function RoleplayWorkspace() {
                     <QueryErrorState noun="sessions" onRetry={retryAll} className="border-slate-500/30 bg-slate-500/10" />
                 )}
 
-                {!isLoading && !sessionsError && !heroSession && (
+                {!isLoading && !sessionsError && !worldError && !worldsQuery.isLoading && !heroSession && (
                     <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-10">
                         <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/10 blur-3xl" />
                         <div className="relative max-w-3xl">
@@ -326,12 +359,20 @@ export default function RoleplayWorkspace() {
 
                 {/* Quick actions — unified Chronicle entry points. */}
                 <section aria-label="Quick actions" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-                    <QuickAction icon={PenLine} label="New Chronicle" onClick={() => navigate('/chat?new=1')} primary />
-                    <QuickAction icon={BookOpen} label="Write Prose" onClick={() => navigate('/chat?new=1&mode=write')} />
+                    <QuickAction icon={PenLine} label="New Chronicle" onClick={() => setEnterWorldConfig({ worldId: null, mode: 'chat' })} primary />
+                    <QuickAction
+                        icon={BookOpen}
+                        label="Write Prose"
+                        onClick={() => {
+                            const path = heroSession ? ownerPath(heroSession, 'write') : null;
+                            if (path) navigate(path);
+                            else setEnterWorldConfig({ worldId: null, mode: 'write' });
+                        }}
+                    />
                     <QuickAction
                         icon={Upload}
                         label="Import a card"
-                        onClick={() => navigate('/characters', { state: { importCard: true } })}
+                        onClick={() => navigate('/world-architect?tab=card')}
                     />
                     <QuickAction icon={Wand2} label="World Architect" onClick={() => navigate('/world-architect')} />
                 </section>
@@ -443,7 +484,7 @@ export default function RoleplayWorkspace() {
                                             {card.latest ? (
                                                 <button
                                                     type="button"
-                                                    onClick={() => navigate(card.latest.to)}
+                                                        onClick={() => navigate(ownerPath(card.latest))}
                                                     className="group w-full rounded-xl border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-3 py-2 text-left transition hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <span className="flex items-center gap-2">
@@ -454,19 +495,19 @@ export default function RoleplayWorkspace() {
                                                         </span>
                                                         <span className="min-w-0 flex-1">
                                                             <span className="block truncate text-sm font-medium text-[var(--atelier-text)]">
-                                                                {card.latest.name || card.latest.title || 'Latest session'}
+                                                                {card.latest.name || 'Last played life'}
                                                             </span>
                                                             <span className="block truncate text-2xs text-[var(--atelier-text-muted)]">
-                                                                {clock || formatUpdated(card.latest.updated_at || card.latest.created_at)}
+                                                                {[card.latest.persona_name || 'Traveler', card.latest.location || null, clock].filter(Boolean).join(' · ')}
                                                             </span>
                                                         </span>
                                                         <ArrowRight size={14} className="shrink-0 text-[var(--atelier-text-muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--atelier-accent)]" aria-hidden="true" />
                                                     </span>
                                                 </button>
                                             ) : (
-                                                <p className="rounded-xl border border-dashed border-[var(--atelier-border)] px-3 py-2 text-xs text-[var(--atelier-text-muted)]">
-                                                    Nothing lived here yet.
-                                                </p>
+                                            <p className="rounded-xl border border-dashed border-[var(--atelier-border)] px-3 py-2 text-xs text-[var(--atelier-text-muted)]">
+                                                    {card.sessions.length > 0 ? 'No life has a recorded play position yet.' : 'Nothing lived here yet.'}
+                                            </p>
                                             )}
                                             <div className="mt-3 flex flex-wrap gap-1.5">
                                                 <button
@@ -475,7 +516,7 @@ export default function RoleplayWorkspace() {
                                                     className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_32%,transparent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--atelier-accent)] transition hover:brightness-110"
                                                 >
                                                     <MessageSquare size={13} aria-hidden="true" />
-                                                    {card.latest ? 'Resume' : 'Start a chat'}
+                                                    {card.latest ? 'Resume' : 'New life'}
                                                 </button>
                                                 <button
                                                     type="button"
@@ -488,11 +529,9 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => {
-                                                        if (card.latest?.kind === 'chat') {
-                                                            navigate(`/chat/${card.latest.id}?mode=write`);
-                                                        } else {
-                                                            navigate('/chat?mode=write', { state: { newChat: true, worldId: w.id, startMode: 'prose' } });
-                                                        }
+                                                        const path = card.latest ? ownerPath(card.latest, 'write') : null;
+                                                        if (path) navigate(path);
+                                                        else setEnterWorldConfig({ worldId: w.id, mode: 'write' });
                                                     }}
                                                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--atelier-text-secondary)] transition hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
                                                 >
@@ -614,6 +653,14 @@ export default function RoleplayWorkspace() {
                         </div>
                     )}
                 </section>
+                {enterWorldConfig && (
+                    <EnterWorldModal
+                        isOpen
+                        initialWorldId={enterWorldConfig.worldId}
+                        initialMode={enterWorldConfig.mode}
+                        onClose={() => setEnterWorldConfig(null)}
+                    />
+                )}
                 {/* Gated on `!anyError` AND having no Worlds yet:
                     returning users who already have worlds must never be hijacked
                     by a first-run tour. */}

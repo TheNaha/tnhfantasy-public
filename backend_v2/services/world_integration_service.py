@@ -7,6 +7,7 @@ from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
 from core.entities import (
     Chat,
     Character,
+    Job,
     Message,
     MessageRole,
     MessageKind,
@@ -15,6 +16,7 @@ from core.entities import (
     StoryChapter,
     StoryBeatRole,
     Story,
+    TimelineCommit,
     Lorebook,
     LorebookEntry,
     Location,
@@ -23,6 +25,7 @@ from core.events import event_bus, EventType
 from infrastructure.deps import get_session_context
 from infrastructure.logging import get_logger
 from sqlmodel import Session, select
+from core.exceptions import WorldConflict
 from services.context_builder import build_chat_context_async
 from services.job_queue import queue_manager
 from services.job_service import JobService
@@ -89,6 +92,62 @@ def _job_metadata(job_data: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _job_scope(job_data: dict[str, Any]) -> tuple[str | None, str | None]:
+    metadata = _job_metadata(job_data)
+    workflow = job_data.get("workflow") if isinstance(job_data.get("workflow"), dict) else {}
+    return (
+        metadata.get("chat_id") or workflow.get("chat_id"),
+        metadata.get("chapter_id") or workflow.get("chapter_id"),
+    )
+
+
+def _is_superseded(job_data: dict[str, Any]) -> bool:
+    metadata = _job_metadata(job_data)
+    workflow = job_data.get("workflow") if isinstance(job_data.get("workflow"), dict) else {}
+    extra = metadata.get("extra_metadata") if isinstance(metadata.get("extra_metadata"), dict) else {}
+    return any(scope.get("world_disposition") == "superseded" for scope in (metadata, workflow, extra))
+
+
+def _mark_superseded(job_data: dict[str, Any], session: Session) -> None:
+    """Keep the immutable paid output on its Job, but make it unrecoverable as live text."""
+    metadata = dict(_job_metadata(job_data))
+    metadata["world_disposition"] = "superseded"
+    job_data["metadata"] = metadata
+    job_id = job_data.get("id")
+    job = session.get(Job, job_id) if job_id else None
+    if job is not None:
+        persisted = dict(job.metadata_ or {})
+        persisted["world_disposition"] = "superseded"
+        job.metadata_ = persisted
+        session.add(job)
+    session.flush()
+
+
+def _validate_output_origin(session: Session, timeline, metadata: dict[str, Any], *, claim: bool) -> None:
+    """Validate an output at its write boundary; auxiliary edits do not claim a turn."""
+    from services import timeline_service as ts
+    from services.play_guard import claim_output, require_origin
+
+    origin = metadata.get("play_origin")
+    if origin is not None and not isinstance(origin, dict):
+        raise WorldConflict("This result has an invalid play origin.", field="play_version")
+    if timeline is None:
+        if origin is not None:
+            raise WorldConflict("This result belongs to another life.", field="play_version")
+        return
+    if origin is not None and origin.get("timeline_id") != timeline.id:
+        raise WorldConflict("This result belongs to another life.", field="play_version")
+    if claim:
+        claim_output(session, timeline, origin)
+    elif origin is not None:
+        require_origin(session, origin)
+    else:
+        head = ts.head_commit(session, timeline)
+        tip = ts.tip_commit(session, timeline)
+        if tip is not None and head is not None and tip.id != head.id:
+            raise WorldConflict("This result belongs to an earlier path.", field="play_version")
+
+
 async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
     """Write the model's impersonation of the user, then chain a reply.
 
@@ -106,20 +165,35 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
     a replay writes nothing and chains nothing, which makes impersonation the
     only recoverable chaining handler in the table.
     """
-    imp_chat_id = _job_metadata(job_data).get("chat_id")
+    metadata = _job_metadata(job_data)
+    if _is_superseded(job_data) or metadata.get("is_cutaway") or metadata.get("suppress_chain"):
+        return
+    imp_chat_id = metadata.get("chat_id")
     imp_text = _first_text(job_data)
     if not imp_chat_id or not imp_text:
         return
 
-    async with _session_for(job_data, session) as session:
+    caller_session = session
+    async with _session_for(job_data, caller_session) as active_session:
         try:
             # Before the insert, not after: the chained job is spent on the way
             # past, so a check placed after it would save the row and lose the
             # guard's whole point.
-            if _impersonation_already_stamped(session, job_data.get("id")):
+            if _impersonation_already_stamped(active_session, job_data.get("id"), chat_id=imp_chat_id):
                 return
+            chat = active_session.get(Chat, imp_chat_id)
+            if chat is None:
+                return
+            from services.timeline_service import timeline_for_chat
+
+            timeline = timeline_for_chat(active_session, chat)
+            _validate_output_origin(active_session, timeline, metadata, claim=False)
+            origin = metadata.get("play_origin")
+            branch_id = metadata.get("branch_id") or (origin.get("branch_id") if isinstance(origin, dict) else None)
+            branch_id = branch_id or chat.active_branch_id
             _user_msg = Message(
                 chat_id=imp_chat_id,
+                branch_id=branch_id,
                 role=MessageRole.USER,
                 content=imp_text,
                 message_metadata={
@@ -127,32 +201,42 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
                     **({SOURCE_JOB_ID_METADATA_KEY: job_data["id"]} if job_data.get("id") else {}),
                 },
             )
-            session.add(_user_msg)
-            session.commit()
+            active_session.add(_user_msg)
+            active_session.commit()
+        except WorldConflict as exc:
+            active_session.rollback()
+            if exc.field != "play_version":
+                raise
+            _mark_superseded(job_data, active_session)
+            if caller_session is None:
+                active_session.commit()
+                return
+            active_session.flush()
+            raise
         except Exception as e:
-            session.rollback()
+            active_session.rollback()
             logger.warning("impersonate_insert_failed", job_id=job_data.get("id"), error=str(e))
             return
 
         try:
-            _chat = session.get(Chat, imp_chat_id)
+            _chat = active_session.get(Chat, imp_chat_id)
             if _chat:
-                _character = session.get(Character, _chat.character_id) if _chat.character_id else None
-                # Newest 200, not the oldest 200. `.order_by(created_at)` with a
-                # limit takes the FIRST 200, so past a 200-message chat the
-                # impersonation was generated from the opening of the
-                # conversation and asked to continue a scene the user had long
-                # since left. Every other reply path in the codebase takes the
-                # newest (limit, then reverse) — `chats.py` does it four times.
-                _past = list(
-                    session.exec(
-                        select(Message)
-                        .where(Message.chat_id == imp_chat_id)
-                        .order_by(Message.created_at.desc())
-                        .limit(200)
-                    ).all()
+                origin = metadata.get("play_origin")
+                _actor_id = metadata.get("character_id") or _chat.character_id
+                _character = active_session.get(Character, _actor_id) if _actor_id else None
+                branch_id = metadata.get("branch_id") or (origin.get("branch_id") if isinstance(origin, dict) else None)
+                branch_id = branch_id or _chat.active_branch_id
+                from services.chat_utils import history_at_head
+
+                _past = history_at_head(
+                    active_session,
+                    _chat,
+                    branch_id=branch_id,
+                    viewer="persona",
+                    limit=200,
                 )
-                _past.reverse()
+                if all(message.id != _user_msg.id for message in _past):
+                    _past.append(_user_msg)
                 from services.context_builder import chat_context_kwargs
 
                 _sp, _ctx = await build_chat_context_async(
@@ -160,27 +244,35 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
                     **chat_context_kwargs(
                         _chat,
                         characters=[_character] if _character else None,
-                        # Without `session` the persona library is not resolved,
-                        # so an impersonated reply was the one reply path that
-                        # dropped the user's persona and their World's lorebooks.
-                        session=session,
-                        max_context_tokens=_resolve_context_tokens(_chat, session),
+                        session=active_session,
+                        character_id=_actor_id,
+                        active_character_id=_actor_id,
+                        viewer="persona",
+                        max_context_tokens=_resolve_context_tokens(_chat, active_session),
                     ),
                 )
-                _reply_job_svc = JobService(session)
+                _reply_job_svc = JobService(active_session)
                 from services.llm_workflow import build_llm_workflow
 
+                chained_metadata = {
+                    "play_origin": dict(origin) if isinstance(origin, dict) else origin,
+                    "branch_id": branch_id,
+                    "active_character_id": _actor_id,
+                }
+                for key in ("commit_id", "elapsed_ticks"):
+                    if key in metadata:
+                        chained_metadata[key] = metadata[key]
                 _workflow, _metadata = build_llm_workflow(
                     messages=_ctx,
                     type_="chat_reply",
                     chat_id=imp_chat_id,
-                    character_id=_chat.character_id,
-                    # The character card is the first system message in `messages`.
-                    model=_impersonation_reply_model(_chat, session),
-                    session=session,
+                    character_id=_actor_id,
+                    model=_impersonation_reply_model(_chat, active_session),
+                    session=active_session,
                     pin_provider_id=_chat.llm_provider_id,
                     pin_fallbacks=_chat.llm_fallback_targets,
                     workspace="chat",
+                    extra_metadata=chained_metadata,
                 )
                 _reply_job = await _reply_job_svc.create_job(
                     task_type="llm",
@@ -509,7 +601,9 @@ async def _handle_chat_reply(job_data: dict[str, Any], session: Any = None):
     `_write_once` makes the double delivery a no-op rather than a duplicate
     reply.
     """
-    chat_id = _job_metadata(job_data).get("chat_id")
+    if _is_superseded(job_data):
+        return
+    chat_id, _chapter_id = _job_scope(job_data)
     content = _persistable_text(job_data)
 
     if not chat_id or not content:
@@ -519,7 +613,7 @@ async def _handle_chat_reply(job_data: dict[str, Any], session: Any = None):
         job_data,
         session,
         label="chat_reply",
-        write=lambda active: _write_chat_reply(job_data, active, content),
+        write=lambda active: _write_chat_reply(job_data, active, content, precompletion=session is not None),
     )
 
 
@@ -558,10 +652,9 @@ async def _write_once(
     produced two sets of IMAGE messages and two sets of `CollectionImage` rows,
     and every narration two NARRATOR messages.
 
-    Matched on the flat `source_job_id` scalar, which is the same field
-    `find_lost_chat_artifacts` uses to decide an artefact was never written — so
-    the guard and the reconciler agree by construction on what "already written"
-    means.
+    Matched to the exact chat message, and to its TimelineCommit when one is
+    recorded. Recovery uses those same job/message/commit stamps, so a reply
+    written on a different chat or path cannot make this delivery look complete.
     """
     if already_written is None:
         # Resolved here rather than as a default argument because
@@ -571,104 +664,111 @@ async def _write_once(
 
     job_id = job_data.get("id")
     async with _session_for(job_data, session) as active_session:
-        if job_id and already_written(active_session, job_id):
+        if _is_superseded(job_data):
+            return
+        if job_id and already_written(active_session, job_id, job_data=job_data):
             logger.debug("artifact_already_persisted", label=label, job_id=job_id)
             return
-        await write(active_session)
+        try:
+            await write(active_session)
+        except WorldConflict as exc:
+            if exc.field != "play_version":
+                raise
+            _mark_superseded(job_data, active_session)
+            logger.info("world_output_superseded", label=label, job_id=job_id)
+            if session is None:
+                active_session.commit()
+                return
+            active_session.flush()
+            raise
 
 
-def _impersonation_already_stamped(session, job_id: str | None) -> bool:
-    """Is this impersonation already written, with its chained reply spent?
-
-    The stamp lives on the USER message the handler inserts. A redelivery finds
-    it and returns before the insert — which is the only correct place for the
-    check, because the `_reply_job` enqueue that follows is the expensive half
-    and runs unconditionally once past the insert.
-    """
+def _impersonation_already_stamped(session, job_id: str | None, *, chat_id: str | None = None) -> bool:
+    """Is this job's impersonation already written in its originating chat?"""
     if not job_id:
         return False
-    from sqlmodel import select
-
     flat = Message.message_metadata[SOURCE_JOB_ID_METADATA_KEY].as_string()
-    rows = session.exec(
-        select(Message).where(
-            Message.role == MessageRole.USER,
-            Message.message_metadata["source"].as_string() == "impersonation",
-            flat == job_id,
-        )
-    ).all()
-    return bool(rows)
+    query = select(Message.id).where(
+        Message.role == MessageRole.USER,
+        Message.message_metadata["source"].as_string() == "impersonation",
+        flat == job_id,
+    )
+    if chat_id:
+        query = query.where(Message.chat_id == chat_id)
+    return session.exec(query).first() is not None
 
 
-def _reply_already_stamped(session, job_id: str) -> bool:
-    """Is there already a message carrying this job as its source?
-
-    One flat JSON lookup rather than a scan: `source_job_id` is a scalar in
-    `message_metadata`, so it can be selected and compared in SQL.
-
-    Continuations do not carry their own `source_job_id` — they append to the
-    reply they continue, and stamping the scalar would overwrite the parent
-    job's link. Their ids live in a `continuation_job_ids` list instead, which
-    is matched as text because a JSON path into an array is not portable across
-    the JSONB/JSON1 dialects.
-
-    Synchronous on purpose. It was `async` while being called without `await`,
-    which made every call return a truthy coroutine object — and the guard then
-    short-circuited every reply for a while.
-    """
+def _reply_already_stamped(session, job_id: str, *, job_data: dict[str, Any] | None = None) -> bool:
+    """Find this exact job on a message in its originating chat/thread."""
     from sqlalchemy import Text, cast
 
-    from sqlmodel import select
-
+    chat_id, _chapter_id = _job_scope(job_data or {})
     flat = Message.message_metadata[SOURCE_JOB_ID_METADATA_KEY].as_string()
-    if session.exec(select(flat).where(flat == job_id)).first() is not None:
+    query = select(Message).where(flat == job_id)
+    if chat_id:
+        query = query.where(Message.chat_id == chat_id)
+    for message in session.exec(query).all():
+        if _message_commit_matches(session, message, job_data, job_id):
+            return True
+
+    pattern = like_contains(f'"{job_id}"')
+    query = select(Message).where(cast(Message.message_metadata, Text).like(pattern, escape=LIKE_ESCAPE_CHAR))
+    if chat_id:
+        query = query.where(Message.chat_id == chat_id)
+    for message in session.exec(query).all():
+        if _message_has_job_stamp(message.message_metadata or {}, job_id) and _message_commit_matches(
+            session, message, job_data, job_id
+        ):
+            return True
+    return False
+
+
+def _message_has_job_stamp(metadata: dict[str, Any], job_id: str) -> bool:
+    if metadata.get(SOURCE_JOB_ID_METADATA_KEY) == job_id:
         return True
-
-    pattern = like_contains(f'"{job_id}"')
-    return (
-        session.exec(
-            select(Message.id).where(
-                Message.message_metadata["continuation_job_ids"].is_not(None),
-                cast(Message.message_metadata, Text).like(pattern, escape=LIKE_ESCAPE_CHAR),
-            )
-        ).first()
-        is not None
-    )
+    continuation_ids = metadata.get("continuation_job_ids")
+    if isinstance(continuation_ids, list) and job_id in [str(value) for value in continuation_ids]:
+        return True
+    return job_id in _alternate_source_job_ids(metadata)
 
 
-def _beat_already_stamped(session, job_id: str) -> bool:
-    """Is there already a story beat carrying this job as its source?
+def _message_commit_matches(session, message: Message, job_data: dict[str, Any] | None, job_id: str) -> bool:
+    metadata = message.message_metadata or {}
+    commit_id = metadata.get("timeline_commit_id")
+    if not commit_id:
+        return True
+    commit = session.get(TimelineCommit, commit_id)
+    if commit is None or commit.message_id != message.id:
+        return False
+    if metadata.get(SOURCE_JOB_ID_METADATA_KEY) != job_id:
+        return True
+    origin = _job_metadata(job_data or {}).get("play_origin")
+    return not isinstance(origin, dict) or commit.timeline_id == origin.get("timeline_id")
 
-    The story counterpart of `_reply_already_stamped`. `source_job_id` is a
-    scalar inside each beat dict in `StoryChapter.beats`, which is a JSON
-    column — so the lookup is a flat JSON-path select against the chapter row
-    rather than a per-beat comparison, for the same reason the chat guard is.
 
-    It needs its own query rather than a shared one because the two write to
-    different tables: a chat artefact is a `messages` row, a story artefact is a
-    beat inside a `story_chapters` row. Reusing the chat query here would make
-    every story continuation look un-written and duplicate on every delivery.
-    """
+def _beat_already_stamped(session, job_id: str, *, job_data: dict[str, Any] | None = None) -> bool:
+    """Find this exact job stamp in its originating Story chapter."""
     from sqlalchemy import Text, cast
 
-    from sqlmodel import select
-
-    # A string search, not a JSON path.
-    #
-    # `beats` is a LIST of dicts, so `beats['source_job_id']` is not the flat key
-    # lookup that works on `Message.message_metadata` — Postgres has no `->>` for
-    # an array, and the expression silently returns NULL rather than failing, so
-    # every story artefact looked un-written. Searching for the quoted id avoids
-    # the dialect difference entirely: it serialises identically on JSONB (with
-    # spaces after the colons) and on SQLite's JSON1 (without). Same approach and
-    # the same escaping helper `reference_cleanup._scrub_json_array` already uses.
-    pattern = like_contains(f'"{job_id}"')
-    return (
-        session.exec(
-            select(StoryChapter).where(cast(StoryChapter.beats, Text).like(pattern, escape=LIKE_ESCAPE_CHAR))
-        ).first()
-        is not None
-    )
+    _chat_id, chapter_id = _job_scope(job_data or {})
+    query = select(StoryChapter)
+    if chapter_id:
+        query = query.where(StoryChapter.id == chapter_id)
+    else:
+        pattern = like_contains(f'"{job_id}"')
+        query = query.where(cast(StoryChapter.beats, Text).like(pattern, escape=LIKE_ESCAPE_CHAR))
+    for chapter in session.exec(query).all():
+        for beat in chapter.beats or []:
+            if not isinstance(beat, dict):
+                continue
+            if beat.get(SOURCE_JOB_ID_METADATA_KEY) == job_id:
+                return True
+            if any(
+                isinstance(alternate, dict) and alternate.get(SOURCE_JOB_ID_METADATA_KEY) == job_id
+                for alternate in beat.get("alternates") or []
+            ):
+                return True
+    return False
 
 
 def _join_continuation_text(existing: str, addition: str) -> str:
@@ -704,7 +804,7 @@ async def _append_chat_continuation(
     """
     from sqlmodel import select
 
-    chat_id = metadata.get("chat_id")
+    chat_id, _chapter_id = _job_scope(job_data)
     parent_job_id = metadata.get("continuation_of_job_id")
     job_id = job_data.get("id")
 
@@ -786,13 +886,59 @@ async def _append_chat_continuation(
         logger.warning("chat_continuation_merge_failed", job_id=job_id, error=str(exc))
 
 
-async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> None:
-    """The write itself. Split out so the guard and the write are distinct."""
-    chat_id = _job_metadata(job_data).get("chat_id")
+def _reply_elapsed_ticks(metadata: dict[str, Any]) -> int:
+    from services.timeline_service import CHAT_TURN_BASELINE_TICKS, STORY_BEAT_BASELINE_TICKS
+
+    # Pipeline children carry elapsed_ticks as the cost already paid by
+    # their source turn, not as another request to spend that time.
+    if (
+        metadata.get("skip_state_update")
+        or metadata.get("scene_transition_narrator")
+        or (metadata.get("autonomous_turn_count") or 1) > 1
+        or metadata.get("regenerated")
+    ):
+        return 0
+    explicit = metadata.get("elapsed_ticks")
+    if explicit is not None:
+        return int(explicit)
+    if metadata.get("is_cutaway"):
+        return 0
+    if metadata.get("entry_mode") in ("prose", "narrative_beat"):
+        return STORY_BEAT_BASELINE_TICKS
+    return CHAT_TURN_BASELINE_TICKS
+
+
+async def _write_chat_reply(job_data: dict[str, Any], session, content: str, *, precompletion: bool = False) -> None:
+    """Persist the reply and its open timeline moment as one guarded write."""
+    chat_id, _ = _job_scope(job_data)
     metadata = _job_metadata(job_data)
     job_id = job_data.get("id")
     tool_calls = _first_output_tool_calls(job_data)
     try:
+        chat = session.get(Chat, chat_id) if chat_id else None
+        if chat is None:
+            return
+        from services import timeline_service as ts
+
+        timeline = ts.timeline_for_chat(session, chat)
+        has_existing_target = bool(
+            metadata.get("continuation_of_job_id") or (metadata.get("is_swipe") and metadata.get("target_message_id"))
+        )
+        if has_existing_target:
+            _validate_output_origin(session, timeline, metadata, claim=False)
+            snapshot = None
+        elif timeline is not None:
+            moment = ts.resolve_moment(session, timeline)
+            from services.updater_service import snapshot_copy
+
+            snapshot = snapshot_copy(moment["snapshot"])
+            _validate_output_origin(session, timeline, metadata, claim=True)
+        else:
+            if metadata.get("play_origin") is not None:
+                _validate_output_origin(session, timeline, metadata, claim=False)
+            from services.updater_service import snapshot_copy
+
+            snapshot = snapshot_copy(chat.state_snapshot)
         msg_metadata = {"agentic": bool(tool_calls)}
         if "orchestrator_depth" in metadata:
             msg_metadata["orchestrator_depth"] = metadata["orchestrator_depth"]
@@ -867,6 +1013,7 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
             return
 
         # Normal path: insert NEW CHAR, Prose, or Narrative Beat message
+
         entry_mode = metadata.get("entry_mode")
         is_prose = entry_mode == "prose"
         is_narrative_beat = entry_mode == "narrative_beat"
@@ -881,42 +1028,128 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
                 msg_metadata["cutaway_location_id"] = metadata["cutaway_location_id"]
             if metadata.get("cutaway_location_label"):
                 msg_metadata["cutaway_location_label"] = metadata["cutaway_location_label"]
-            if metadata.get("cutaway_character_ids"):
-                msg_metadata["cutaway_character_ids"] = list(metadata["cutaway_character_ids"])
+            cutaway_ids = metadata.get("cutaway_character_ids") or []
+            if cutaway_ids:
+                msg_metadata["cutaway_character_ids"] = list(
+                    dict.fromkeys(cid for cid in cutaway_ids if isinstance(cid, str) and cid)
+                )
             if metadata.get("cutaway_character_names"):
                 msg_metadata["cutaway_character_names"] = list(metadata["cutaway_character_names"])
             if metadata.get("skip_state_update"):
                 msg_metadata["skip_state_update"] = True
+                msg_metadata["book_only"] = True
         elif is_narrative_beat:
             msg_metadata = dict(msg_metadata or {})
             msg_metadata["entry_mode"] = "narrative_beat"
 
+        from services.world_knowledge import scene_audience
+
+        is_cutaway = bool(metadata.get("is_cutaway"))
+        cutaway_ids = metadata.get("cutaway_character_ids") or []
+        if is_cutaway:
+            audience = list(dict.fromkeys(f"character:{cid}" for cid in cutaway_ids if isinstance(cid, str) and cid))
+            safe_metadata = dict(metadata)
+            safe_metadata["suppress_chain"] = True
+            job_data["metadata"] = safe_metadata
+            metadata = safe_metadata
+        else:
+            audience = scene_audience(snapshot if isinstance(snapshot, dict) else {})
+            speaker_id = metadata.get("character_id")
+            if speaker_id and not (is_narrative_beat or is_prose) and "scene_character_ids" not in (snapshot or {}):
+                speaker_key = f"character:{speaker_id}"
+                if speaker_key not in audience:
+                    audience.append(speaker_key)
+        elapsed_ticks = _reply_elapsed_ticks(metadata)
+        msg_metadata["audience"] = audience
+        msg_metadata["elapsed_ticks"] = elapsed_ticks
+        if is_cutaway:
+            msg_metadata["is_cutaway"] = True
+            msg_metadata["visibility"] = "offscreen_cutaway"
+            msg_metadata["cutaway_character_ids"] = list(
+                dict.fromkeys(cid for cid in cutaway_ids if isinstance(cid, str) and cid)
+            )
+            if metadata.get("cutaway_location_id"):
+                msg_metadata["cutaway_location_id"] = metadata["cutaway_location_id"]
+
         msg_role = MessageRole.STORY if is_prose else MessageRole.CHAR
-        msg_kind = (
-            MessageKind.PROSE
-            if is_prose
-            else (MessageKind.NARRATOR if is_narrative_beat else MessageKind.CHAR)
-        )
+        msg_kind = MessageKind.PROSE if is_prose else (MessageKind.NARRATOR if is_narrative_beat else MessageKind.CHAR)
+        if metadata.get("skip_state_update"):
+            elapsed_ticks = 0
+            msg_metadata["elapsed_ticks"] = 0
+        events = []
+        if timeline is not None and elapsed_ticks:
+            from services.turn_store import advance_bound
+
+            snapshot, events = advance_bound(
+                session,
+                timeline,
+                snapshot,
+                elapsed_ticks=elapsed_ticks,
+                operations=[],
+                decisions={"defer_attempts": True},
+            )
+
+        branch = metadata.get("branch_id") or (metadata.get("play_origin") or {}).get("branch_id")
+        # A fork at the player's question must stop *before* this answer,
+        # even if other messages or markers intervene during generation.
+        parent_id = metadata.get("user_message_id")
+        if parent_id:
+            parent = session.get(Message, parent_id)
+            if not parent or parent.chat_id != chat_id or parent.branch_id != branch or parent.role != MessageRole.USER:
+                raise WorldConflict("The original question is no longer on this path.", field="play_version")
         msg = Message(
             role=msg_role,
             kind=msg_kind,
             content=content,
             chat_id=chat_id,
-            branch_id=metadata.get("branch_id"),
+            parent_id=parent_id,
+            branch_id=branch,
             character_id=None if (is_prose or is_narrative_beat) else metadata.get("character_id"),
             tool_calls=tool_calls,
             message_metadata=msg_metadata,
         )
         session.add(msg)
+        session.flush()
+        if timeline is not None:
+            from services.turn_store import stage_moment
+
+            cutaway = bool(msg_metadata.get("is_cutaway"))
+            summary = (
+                "Meanwhile" if cutaway else ("Book-only prose" if msg_metadata.get("book_only") else content[:120])
+            )
+            commit_kind = (
+                "cutaway_beat"
+                if is_prose and cutaway
+                else ("prose_beat" if is_prose or is_narrative_beat else "chat_turn")
+            )
+            commit = stage_moment(
+                session,
+                timeline,
+                snapshot,
+                events,
+                kind=commit_kind,
+                summary=summary or None,
+                message=msg,
+                sealed=False,
+            )
+            stamped = dict(msg.message_metadata or {})
+            stamped["timeline_commit_id"] = commit.id
+            msg.message_metadata = stamped
+            session.add(msg)
         session.commit()
+    except WorldConflict:
+        session.rollback()
+        raise
     except Exception as e:
         session.rollback()
         logger.warning("chat_reply_insert_failed", job_id=job_data.get("id"), error=str(e))
+        if precompletion:
+            raise
 
 
 async def _append_swipe_alternative(job_data, session, content, msg_metadata, metadata) -> None:
     """Append a swipe's alternate onto its anchor message, or refuse clearly."""
-    chat_id = _job_metadata(job_data).get("chat_id")
+    chat_id, _chapter_id = _job_scope(job_data)
     target_msg = session.get(Message, metadata["target_message_id"])
     if target_msg and target_msg.chat_id != chat_id:
         # The id exists but belongs to a different chat. Swiping a message in
@@ -962,7 +1195,26 @@ async def _append_swipe_alternative(job_data, session, content, msg_metadata, me
     active_index = len(alternates) - 1
 
     target_msg.content = content
-    target_meta.update(msg_metadata)
+    preserved = {
+        SOURCE_JOB_ID_METADATA_KEY,
+        "timeline_commit_id",
+        "audience",
+        "entry_mode",
+        "is_cutaway",
+        "visibility",
+        "cutaway_character_ids",
+        "cutaway_location_id",
+        "elapsed_ticks",
+        "skip_state_update",
+        "book_only",
+    }
+    target_meta.update({key: value for key, value in msg_metadata.items() if key not in preserved})
+    job_id = job_data.get("id")
+    if job_id:
+        alternate_jobs = [str(value) for value in (target_meta.get("alternate_source_job_ids") or [])]
+        if job_id not in alternate_jobs:
+            alternate_jobs.append(job_id)
+        target_meta["alternate_source_job_ids"] = alternate_jobs
     target_meta.update({"alternates": alternates, "active_index": active_index})
     target_msg.message_metadata = target_meta
     target_msg.tool_calls = _first_output_tool_calls(job_data)
@@ -979,12 +1231,15 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
     pre-completion path at all, so an evicted JOB_COMPLETED was a paid
     generation whose text existed nowhere and which nothing could repair.
 
-    Idempotent on `source_job_id`, written onto the beat by
-    `_write_story_beat_once` below. Unlike `chat_image` and `story_image` this
-    handler is NOT naturally idempotent — it appends — so the guard is what makes
-    the double delivery free rather than a duplicate paragraph.
+    Idempotent on the beat's exact `source_job_id` stamp, checked in its chapter
+    by `_beat_already_stamped` before any mutation. Unlike `chat_image` and
+    `story_image` this handler appends, so that guard is what makes a redelivery
+    free rather than a duplicate paragraph.
     """
-    chapter_id = _job_metadata(job_data).get("chapter_id")
+    metadata = _job_metadata(job_data)
+    if _is_superseded(job_data):
+        return
+    _chat_id, chapter_id = _job_scope(job_data)
     # `_persistable_text`: a whitespace-only continuation is not a paragraph, and
     # `if not content` does not catch it because `"   \n "` is truthy. Writing it
     # gives the chapter a beat whose only contribution to the prose is a bare
@@ -1001,8 +1256,15 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
             raise ValueError("story_continue_empty_completion: provider returned no prose")
         return
 
+    precompletion = session is not None
+
     async def _write(active_session):
         try:
+            origin = metadata.get("play_origin")
+            if origin is not None:
+                from services.play_guard import require_origin
+
+                require_origin(active_session, origin)
             chapter = active_session.get(StoryChapter, chapter_id)
             if not chapter:
                 return
@@ -1010,8 +1272,13 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
             # `SOURCE_JOB_ID_METADATA_KEY` from this module, so a top-level
             # import both ways is a cycle.
             from api.routes.world_vault.stories import append_beat, ensure_beat_ids
+            from services import timeline_service as ts
 
-            depth = _job_metadata(job_data).get("orchestrator_depth", 0)
+            story = active_session.get(Story, chapter.story_id)
+            timeline = ts.timeline_for_story(active_session, story) if story else None
+            _validate_output_origin(active_session, timeline, metadata, claim=False)
+
+            depth = metadata.get("orchestrator_depth", 0)
             retry_of = _job_metadata(job_data).get("retry_of")
             ensure_beat_ids(chapter)
             hop_metadata = {
@@ -1043,6 +1310,7 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
                     retry_of=retry_of,
                     source_job_id=job_data.get("id"),
                     extra=hop_metadata,
+                    origin=origin,
                 )
             else:
                 from api.routes.world_vault.stories import append_beat
@@ -1054,12 +1322,18 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
                     content=content,
                     source_job_id=job_data.get("id"),
                     extra=hop_metadata,
+                    origin=origin,
                 )
             active_session.add(chapter)
             active_session.commit()
+        except WorldConflict:
+            active_session.rollback()
+            raise
         except Exception as e:
             active_session.rollback()
             logger.warning("story_continue_failed", job_id=job_data.get("id"), error=str(e))
+            if precompletion:
+                raise
 
     await _write_once(
         job_data,
@@ -2218,6 +2492,8 @@ def find_lost_chat_artifacts(
     for job in jobs:
         metadata = job.metadata_ if isinstance(job.metadata_, dict) else {}
         workflow = job.workflow if isinstance(job.workflow, dict) else {}
+        if _is_superseded({"metadata": metadata, "workflow": workflow}):
+            continue
         event_type = _reconcilable_event_type(job, metadata, workflow, artifact_event_type)
         if event_type is None:
             continue
@@ -2253,8 +2529,8 @@ def find_lost_chat_artifacts(
             {
                 "id": job.id,
                 "outputs": job.outputs or [],
-                "metadata": metadata,
-                "workflow": job.workflow or {},
+                "metadata": dict(metadata),
+                "workflow": dict(job.workflow) if isinstance(job.workflow, dict) else {},
                 "type": event_type,
             },
         )
@@ -2291,6 +2567,7 @@ def _stamped_source_job_ids(
     """
     wanted = set(job_ids)
     stamped: set[str] = set()
+    origin_by_job = {job.id: metadata.get("play_origin") for job, metadata in candidates}
 
     # An image artefact is recognised by its OUTPUT PATHS, not by a stamp.
     #
@@ -2370,6 +2647,9 @@ def _stamped_source_job_ids(
         (metadata.get("chapter_id") or (job.workflow or {}).get("chapter_id")) for job, metadata in candidates
     }
     chapter_ids.discard(None)
+    chapter_scope_by_job = {
+        job.id: metadata.get("chapter_id") or (job.workflow or {}).get("chapter_id") for job, metadata in candidates
+    }
     if chapter_ids:
         for row in session.exec(
             select(StoryChapter.id, StoryChapter.beats).where(StoryChapter.id.in_(list(chapter_ids)))
@@ -2380,7 +2660,7 @@ def _stamped_source_job_ids(
                     continue
                 for key in (SOURCE_JOB_ID_METADATA_KEY, TTS_SOURCE_JOB_ID_METADATA_KEY):
                     value = beat.get(key)
-                    if value in wanted:
+                    if value in wanted and chapter_scope_by_job.get(value) == row[0]:
                         stamped.add(value)
                 # And inside `alternates`, which is where a RETRY's stamp lives.
                 # A story retry stores its take as `{"text": ..., "source_job_id":
@@ -2393,65 +2673,102 @@ def _stamped_source_job_ids(
                         continue
                     for key in (SOURCE_JOB_ID_METADATA_KEY, TTS_SOURCE_JOB_ID_METADATA_KEY):
                         value = entry.get(key)
-                        if value in wanted:
+                        if value in wanted and chapter_scope_by_job.get(value) in (None, row[0]):
                             stamped.add(value)
 
-    chat_ids = {(metadata.get("chat_id") or (job.workflow or {}).get("chat_id")) for job, metadata in candidates}
-    chat_ids.discard(None)
+    chat_scope_by_job = {
+        job.id: metadata.get("chat_id") or (job.workflow or {}).get("chat_id") for job, metadata in candidates
+    }
+    chat_ids = {chat_id for chat_id in chat_scope_by_job.values() if chat_id}
     if not chat_ids:
         return stamped
 
-    # One query per key rather than one per kind: both are flat scalars in the
-    # same jsonb, and the kinds the detector accepts use exactly these two.
+    pending_commit_stamps: list[tuple[str, str, str, str | None]] = []
     for key in (SOURCE_JOB_ID_METADATA_KEY, TTS_SOURCE_JOB_ID_METADATA_KEY):
         flat = Message.message_metadata[key].as_string()
-        for value in session.exec(select(flat).where(Message.chat_id.in_(chat_ids), flat.in_(list(wanted)))).all():
-            if value in wanted:
-                stamped.add(value)
+        rows = session.exec(
+            select(Message.id, Message.chat_id, flat, Message.message_metadata).where(
+                Message.chat_id.in_(chat_ids), flat.in_(list(wanted))
+            )
+        ).all()
+        for message_id, chat_id, job_id, raw_metadata in rows:
+            if job_id not in wanted or chat_scope_by_job.get(job_id) != chat_id:
+                continue
+            row_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+            commit_id = row_metadata.get("timeline_commit_id")
+            origin = origin_by_job.get(job_id)
+            timeline_id = (
+                origin.get("timeline_id")
+                if key == SOURCE_JOB_ID_METADATA_KEY
+                and row_metadata.get(SOURCE_JOB_ID_METADATA_KEY) == job_id
+                and isinstance(origin, dict)
+                else None
+            )
+            if commit_id:
+                pending_commit_stamps.append((job_id, message_id, commit_id, timeline_id))
+            else:
+                stamped.add(job_id)
 
-    for alternates in session.exec(
-        select(Message.message_metadata["alternates"]).where(
-            Message.chat_id.in_(chat_ids),
-            Message.message_metadata["alternates"].is_not(None),
-        )
-    ).all():
-        if not isinstance(alternates, list):
-            continue
-        for value in _alternate_source_job_ids({"alternates": alternates}):
-            if value in wanted:
-                stamped.add(value)
+    def _scan_message_stamp_rows(key: str, *, nested_alternates: bool = False) -> None:
+        rows = session.exec(
+            select(Message.id, Message.chat_id, Message.message_metadata).where(
+                Message.chat_id.in_(chat_ids), Message.message_metadata[key].is_not(None)
+            )
+        ).all()
+        for message_id, chat_id, raw_metadata in rows:
+            row_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+            job_ids = (
+                _alternate_source_job_ids({"alternates": row_metadata.get("alternates") or []})
+                if nested_alternates
+                else [str(value) for value in (row_metadata.get(key) or []) if value]
+            )
+            for job_id in job_ids:
+                if job_id not in wanted or chat_scope_by_job.get(job_id) != chat_id:
+                    continue
+                commit_id = row_metadata.get("timeline_commit_id")
+                if commit_id:
+                    pending_commit_stamps.append((job_id, message_id, commit_id, None))
+                else:
+                    stamped.add(job_id)
 
-    # Continuations: appended into an existing reply, their id lives in a JSON
-    # list rather than the flat scalar (see `_reply_already_stamped`).
-    for values in session.exec(
-        select(Message.message_metadata["continuation_job_ids"]).where(
-            Message.chat_id.in_(chat_ids),
-            Message.message_metadata["continuation_job_ids"].is_not(None),
-        )
-    ).all():
-        if not isinstance(values, list):
-            continue
-        for value in values:
-            if value in wanted:
-                stamped.add(str(value))
+    _scan_message_stamp_rows("alternate_source_job_ids")
+    _scan_message_stamp_rows("alternates", nested_alternates=True)
+    _scan_message_stamp_rows("continuation_job_ids")
+
+    if pending_commit_stamps:
+        commit_ids = {commit_id for _job_id, _message_id, commit_id, _timeline_id in pending_commit_stamps}
+        commits = {
+            row[0]: (row[1], row[2])
+            for row in session.exec(
+                select(TimelineCommit.id, TimelineCommit.message_id, TimelineCommit.timeline_id).where(
+                    TimelineCommit.id.in_(list(commit_ids))
+                )
+            ).all()
+        }
+        for job_id, message_id, commit_id, timeline_id in pending_commit_stamps:
+            committed = commits.get(commit_id)
+            if committed and committed[0] == message_id and (timeline_id is None or committed[1] == timeline_id):
+                stamped.add(job_id)
 
     return stamped
 
 
 def _alternate_source_job_ids(msg_metadata: dict) -> list[str]:
-    """Source job ids stamped onto a swipe's alternates.
+    """Source job IDs stamped onto the alternatives stored on one message.
 
-    A swipe writes its text into an existing message's ``alternates`` list, and
-    that message may already carry another job's stamp. Every stamped id counts
-    as persisted, otherwise a re-driven swipe would duplicate an alternate.
+    New swipe IDs live in a side list so the wire-compatible string list of
+    alternate texts stays unchanged; legacy dict alternates are still read.
     """
     out: list[str] = []
+    for source_job_id in msg_metadata.get("alternate_source_job_ids") or []:
+        if source_job_id:
+            out.append(str(source_job_id))
     for entry in msg_metadata.get("alternates") or []:
         if isinstance(entry, dict):
             value = entry.get(SOURCE_JOB_ID_METADATA_KEY)
             if value:
-                out.append(value)
-    return out
+                out.append(str(value))
+    return list(dict.fromkeys(out))
 
 
 async def reconcile_unpersisted_chat_replies(session=None, *, limit: int = RECONCILE_LOOKBACK_LIMIT) -> dict[str, Any]:
@@ -2491,7 +2808,8 @@ async def reconcile_unpersisted_chat_replies(session=None, *, limit: int = RECON
             continue
         try:
             await handler(job_data)
-            driven.append(job_data["id"])
+            if not _is_superseded(job_data):
+                driven.append(job_data["id"])
         except Exception as exc:  # pragma: no cover - handler swallows its own errors
             logger.error(
                 "chat_reply_reconcile_failed",

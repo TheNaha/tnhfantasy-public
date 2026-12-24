@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { chronicleApi } from '../../api/chronicleApi';
+import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
 import { awaitJobText } from '../../hooks/useLLMJobResult';
 import { assetUrl } from '../../utils/assetUrl';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -395,8 +396,8 @@ export default function ChronicleBookView({ chatId, onExitBookView }) {
             chatId={chatId}
             onExitBookView={onExitBookView}
             onRefresh={() => {
-                queryClient.invalidateQueries({ queryKey: ['chronicle-book', chatId] });
-                queryClient.invalidateQueries({ queryKey: ['chats', chatId] });
+                queryClient.invalidateQueries({ queryKey: ['chronicle-book', chatId], exact: true });
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, chatId), exact: true });
                 refetch();
             }}
         />

@@ -134,6 +134,10 @@ class CrossoverPreviewRequest(BaseModel):
 
 
 class CommitBlueprintRequest(BaseModel):
+    source_type: str | None = None
+    persona_archetypes: list[dict] = Field(default_factory=list)
+    analysis_meta: dict = Field(default_factory=dict)
+    interactive_launch: bool = False
     world: Dict[str, Any] = Field(default_factory=dict)
     characters: List[Dict[str, Any]] = Field(default_factory=list)
     secondary_npcs: List[Dict[str, Any]] = Field(default_factory=list)
@@ -564,6 +568,14 @@ def _with_own_session(fn, /, *args, **kwargs):
 
     with get_session_sync() as _s:
         return fn(_s, *args, **kwargs)
+
+
+@router.post("/review-card")
+def review_card(request: CommitBlueprintRequest):
+    """Recheck an edited draft without persisting it or invoking generation."""
+    from services.world_architect.playable import prepare_card_preview
+
+    return prepare_card_preview(request.model_dump(), initialize=False)["readiness"]
 
 
 @router.post("/commit")

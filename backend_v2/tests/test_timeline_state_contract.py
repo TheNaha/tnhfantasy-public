@@ -79,7 +79,14 @@ def test_living_world_presence_respects_dict_whereabouts_and_schedule_overrides(
         {
             "npc_whereabouts": {"Mira": {"location": "Harbor", "activity": "Watching ships"}},
             "npc_schedule_overrides": {
-                "Kael": [{"phase": "Morning", "location_name": "Harbor", "activity": "Patrolling docks", "reason": "Reassigned"}]
+                "Kael": [
+                    {
+                        "phase": "Morning",
+                        "location_name": "Harbor",
+                        "activity": "Patrolling docks",
+                        "reason": "Reassigned",
+                    }
+                ]
             },
             "location_states": {"Harbor": {"status": "Storm-battered", "summary": "Pier 3 is flooded."}},
             "world_flags": [{"key": "harbor_storm", "summary": "A sudden gale closed Pier 3."}],
@@ -119,10 +126,13 @@ def test_coarse_state_domains_and_legacy_mapping():
 
 
 def test_neutrality_gate_detects_second_person_and_cast_names():
-    assert _find_neutrality_violations(
-        "A quiet brick stairwell illuminated by afternoon sun through wire-meshed glass.",
-        ["Eleanora", "Mio Aizawa"],
-    ) == []
+    assert (
+        _find_neutrality_violations(
+            "A quiet brick stairwell illuminated by afternoon sun through wire-meshed glass.",
+            ["Eleanora", "Mio Aizawa"],
+        )
+        == []
+    )
 
     v1 = _find_neutrality_violations(
         "The hallway where Eleanora drags you through the green door.",
@@ -139,11 +149,14 @@ def test_neutrality_gate_detects_second_person_and_cast_names():
     assert "Mococo" in v2
 
     # Private owned room allows static mention of its owner, but still blocks 'you' and other cast
-    assert _find_neutrality_violations(
-        "Hana's compact domestic kitchen lined with aligned spice jars.",
-        ["Hana", "Mochi"],
-        location_name="Hana's Kitchen",
-    ) == []
+    assert (
+        _find_neutrality_violations(
+            "Hana's compact domestic kitchen lined with aligned spice jars.",
+            ["Hana", "Mochi"],
+            location_name="Hana's Kitchen",
+        )
+        == []
+    )
     v_priv = _find_neutrality_violations(
         "Hana's kitchen where she invites you for tea.",
         ["Hana", "Mochi"],
@@ -179,7 +192,20 @@ def test_world_dashboard_endpoint_returns_active_timeline_overlay(client, sessio
     session.add(char)
     session.commit()
 
-    tl = Timeline(world_id=world.id, name="Main Run", start_day=1, start_phase="Morning", created_at=now, updated_at=now)
+    from core.entities import Chat
+
+    chat = Chat(world_id=world.id, name="Main Run")
+    session.add(chat)
+    session.flush()
+    tl = Timeline(
+        world_id=world.id,
+        chat_id=chat.id,
+        name="Main Run",
+        start_day=1,
+        start_phase="Morning",
+        created_at=now,
+        updated_at=now,
+    )
     session.add(tl)
     session.commit()
     session.refresh(tl)
@@ -202,7 +228,8 @@ def test_world_dashboard_endpoint_returns_active_timeline_overlay(client, sessio
     session.commit()
     session.refresh(commit)
     tl.head_commit_id = commit.id
-    session.add(tl)
+    chat.timeline_id = tl.id
+    session.add_all([tl, chat])
     session.commit()
 
     res_live = client.get(f"/api/v2/worlds/{world.id}/dashboard?timeline_id=latest")

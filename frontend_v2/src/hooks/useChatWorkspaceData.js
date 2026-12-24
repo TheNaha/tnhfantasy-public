@@ -41,7 +41,7 @@ const CHAT_PAGE_SIZE = 50;
  * to know which hook produced it.
  */
 
-export function useChatWorkspaceData({ activeChatId, activeBranch, chatSearchQuery, messagePageCount, messageSearch, chatOffset }) {
+export function useChatWorkspaceData({ activeChatId, activeBranch, chatSearchQuery, messagePageCount, messageSearch, chatOffset, view = 'play' }) {
     // `isError`/`error`/`refetch` on every query, for `queryErrors` below.
     const {
         data: chats, isLoading: isChatsLoading, isError: isChatsError, error: chatsError, refetch: refetchChats,
@@ -53,7 +53,7 @@ export function useChatWorkspaceData({ activeChatId, activeBranch, chatSearchQue
         data: messagesData = [], isError: isMessagesError, error: messagesError, refetch: refetchMessages,
     } = useMessages(
         activeChatId,
-        { limit: messagePageCount * 100, offset: 0, branchId: activeBranch, search: messageSearch || null, tail: true }
+        { limit: messagePageCount * 100, offset: 0, branchId: activeBranch, search: messageSearch || null, tail: true, view }
     );
     const { data: activeChat, isError: isActiveChatError, error: activeChatError, refetch: refetchActiveChat } = useChat(activeChatId);
     const { data: lorebooks = [], isError: isLorebooksError, error: lorebooksError, refetch: refetchLorebooks } = useLorebooks();

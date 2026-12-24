@@ -31,46 +31,32 @@ export default function ScenariosMappingTab({
         onChangeScenarios(next);
     };
 
-    const handleSetPrimary = (id) => {
-        const next = scenarios.map((sc) => ({
-            ...sc,
-            is_primary: sc.id === id,
-        }));
-        onChangeScenarios(next);
+    const applySelection = (next, explicit) => {
+        const primary = explicit || next.find((sc) => sc.selected !== false && sc.is_primary)?.id
+            || next.find((sc) => sc.selected !== false)?.id;
+        onChangeScenarios(next.map((sc) => ({ ...sc, is_primary: sc.id === primary, selected: sc.id === primary || sc.selected !== false })));
     };
-
-    const handleToggleSelected = (id) => {
-        const next = scenarios.map((sc) => {
-            if (sc.id === id) {
-                return { ...sc, selected: !sc.selected };
-            }
-            return sc;
-        });
-        onChangeScenarios(next);
-    };
+    const handleSetPrimary = (id) => applySelection(scenarios, id);
+    const handleToggleSelected = (id) => applySelection(scenarios.map((sc) => sc.id === id ? { ...sc, selected: sc.selected === false } : sc));
 
     const handleAddScenario = () => {
-        const newId = `scenario_custom_${Date.now()}`;
+        const newId = crypto.randomUUID();
         const newScenario = {
             id: newId,
             title: `Custom Scenario #${scenarios.length + 1}`,
-            description: 'Custom opening scenario.',
-            first_mes: 'Your opening narrative prose...',
-            location_name: 'Sanctum',
+            description: '',
+            first_mes: '',
+            location_name: '',
             story_time: 'Evening',
             is_primary: scenarios.length === 0,
             selected: true,
         };
-        onChangeScenarios([...scenarios, newScenario]);
+        applySelection([...scenarios, newScenario]);
         setExpandedIds((prev) => ({ ...prev, [newId]: true }));
     };
 
     const handleDeleteScenario = (id) => {
-        const next = scenarios.filter((sc) => sc.id !== id);
-        if (next.length > 0 && !next.some((s) => s.is_primary)) {
-            next[0].is_primary = true;
-        }
-        onChangeScenarios(next);
+        applySelection(scenarios.filter((sc) => sc.id !== id));
     };
 
     return (
@@ -91,6 +77,7 @@ export default function ScenariosMappingTab({
                     <button
                         type="button"
                         onClick={onRefineWithLLM}
+                        hidden={!onRefineWithLLM}
                         disabled={isRefining || scenarios.length === 0}
                         className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm disabled:opacity-50"
                         title="Use LLM to infer rich titles, locations, and narrative premises for every greeting"
@@ -212,6 +199,7 @@ export default function ScenariosMappingTab({
                                             <input
                                                 type="text"
                                                 value={sc.location_name || ''}
+                                                readOnly={!!sc.cast_refs}
                                                 onChange={(e) => handleUpdateScenario(sc.id, 'location_name', e.target.value)}
                                                 className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-gray-100 focus:outline-none focus:border-emerald-500/50"
                                             />
@@ -224,6 +212,7 @@ export default function ScenariosMappingTab({
                                             <input
                                                 type="text"
                                                 value={sc.story_time || ''}
+                                                readOnly={!!sc.cast_refs}
                                                 onChange={(e) => handleUpdateScenario(sc.id, 'story_time', e.target.value)}
                                                 className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-gray-100 focus:outline-none focus:border-emerald-500/50"
                                             />

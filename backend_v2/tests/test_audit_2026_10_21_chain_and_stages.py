@@ -127,9 +127,7 @@ def _seed_chat(session: Session, **overrides):
 
 
 def _seed_secondary(session: Session) -> Character:
-    secondary = Character(
-        id=str(uuid.uuid4()), name="Borin", description="A smuggler at the gate"
-    )
+    secondary = Character(id=str(uuid.uuid4()), name="Borin", description="A smuggler at the gate")
     session.add(secondary)
     session.commit()
     session.refresh(secondary)
@@ -191,9 +189,7 @@ def _chain_the_turn(monkeypatch, *, speaker: str, variant: str | None = None):
 
 
 class TestTheSecondaryCharacterBranchCarriesTheVariant:
-    async def test_the_selected_variant_reaches_the_prompt(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_selected_variant_reaches_the_prompt(self, session, no_enqueue, monkeypatch):
         from services.pipeline_stages import chain_stage
 
         secondary = _seed_secondary(session)
@@ -216,13 +212,9 @@ class TestTheSecondaryCharacterBranchCarriesTheVariant:
 
         jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert len(jobs) == 1, "the chain did not enqueue the secondary's turn"
-        assert "SIDE VARIANT" in json.dumps(jobs[0].workflow), (
-            "the variant never reached the prompt"
-        )
+        assert "SIDE VARIANT" in json.dumps(jobs[0].workflow), "the variant never reached the prompt"
 
-    async def test_the_selected_variant_reaches_the_metadata(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_selected_variant_reaches_the_metadata(self, session, no_enqueue, monkeypatch):
         from services.pipeline_stages import chain_stage
 
         secondary = _seed_secondary(session)
@@ -246,9 +238,7 @@ class TestTheSecondaryCharacterBranchCarriesTheVariant:
         jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert jobs[0].metadata_["selected_variant"] == "sidelong"
 
-    async def test_the_agents_sampler_overrides_reach_the_workflow(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_agents_sampler_overrides_reach_the_workflow(self, session, no_enqueue, monkeypatch):
         """The variant's temperature, the way the `character` branch does it."""
         from services.pipeline_stages import chain_stage
 
@@ -273,9 +263,7 @@ class TestTheSecondaryCharacterBranchCarriesTheVariant:
         jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert jobs[0].workflow["temperature"] == pytest.approx(0.42)
 
-    async def test_the_character_branch_still_carries_the_variant(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_character_branch_still_carries_the_variant(self, session, no_enqueue, monkeypatch):
         """The branch that already worked must keep working."""
         from services.pipeline_stages import chain_stage
 
@@ -302,9 +290,7 @@ class TestTheSecondaryCharacterBranchCarriesTheVariant:
 
 
 class TestOneFailingStageDoesNotCancelTheOthers:
-    async def test_a_failing_audit_leaves_the_rest_of_the_turn_alone(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_a_failing_audit_leaves_the_rest_of_the_turn_alone(self, session, no_enqueue, monkeypatch):
         """The whole point of the fix.
 
         The audit is the FIRST stage of the walk, so before the fix a failure
@@ -343,9 +329,7 @@ class TestOneFailingStageDoesNotCancelTheOthers:
             memory_calls.append(kwargs)
             return "memory-job"
 
-        monkeypatch.setattr(
-            "services.memory_extraction.enqueue_memory_extraction", _record_memory
-        )
+        monkeypatch.setattr("services.memory_extraction.enqueue_memory_extraction", _record_memory)
         monkeypatch.setattr(
             "services.job_processing.finalize_persisted_job_outputs",
             AsyncMock(return_value=None),
@@ -382,9 +366,7 @@ class TestOneFailingStageDoesNotCancelTheOthers:
         )
         assert memory_calls, "the memory extraction was cancelled by the audit failure"
 
-    async def test_the_chain_still_runs_after_a_failing_audit(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_chain_still_runs_after_a_failing_audit(self, session, no_enqueue, monkeypatch):
         from services import job_processing
 
         # Opt in explicitly: the column default is 0 (1:1 turns).
@@ -435,9 +417,7 @@ class TestOneFailingStageDoesNotCancelTheOthers:
         assert followups, "the autonomous chain was cancelled by the audit failure"
         assert followups[0].metadata_["autonomous_turn_count"] == 2
 
-    async def test_the_failing_stage_is_named_in_the_log(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_failing_stage_is_named_in_the_log(self, session, no_enqueue, monkeypatch):
         """A log line that names no stage cannot be acted on."""
         from services import job_processing
 
@@ -487,9 +467,7 @@ class TestOneFailingStageDoesNotCancelTheOthers:
         )
 
         stage_failures = [
-            kwargs
-            for _level, event, kwargs in recorder.calls
-            if event == "post_turn_pipeline_stage_failed"
+            kwargs for _level, event, kwargs in recorder.calls if event == "post_turn_pipeline_stage_failed"
         ]
         assert stage_failures, "the failing stage was not logged at all"
         assert stage_failures[0]["stage"] == "audit"
@@ -525,9 +503,7 @@ class TestTheDurableMemoryGateIsStillHonoured:
             memory_calls.append(kwargs)
             return "memory-job"
 
-        monkeypatch.setattr(
-            "services.memory_extraction.enqueue_memory_extraction", _record_memory
-        )
+        monkeypatch.setattr("services.memory_extraction.enqueue_memory_extraction", _record_memory)
 
         job_service = JobService(session)
         job = await job_service.create_job(
@@ -556,9 +532,7 @@ class TestTheDurableMemoryGateIsStillHonoured:
         )
         return memory_calls
 
-    async def test_a_gate_that_did_not_fire_still_blocks_the_extraction(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_a_gate_that_did_not_fire_still_blocks_the_extraction(self, session, no_enqueue, monkeypatch):
         memory_calls = await self._run_turn(
             session,
             monkeypatch,
@@ -566,9 +540,7 @@ class TestTheDurableMemoryGateIsStillHonoured:
         )
         assert memory_calls == [], "the durable-memory gate was ignored"
 
-    async def test_a_fired_gate_still_triggers_the_extraction(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_a_fired_gate_still_triggers_the_extraction(self, session, no_enqueue, monkeypatch):
         memory_calls = await self._run_turn(
             session,
             monkeypatch,
@@ -604,9 +576,7 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
             "continuation_count": continuation_count,
         }
 
-    async def test_the_merged_bubble_is_not_listed_twice(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_merged_bubble_is_not_listed_twice(self, session, no_enqueue, monkeypatch):
         from services.pipeline_stages import audit_stage
 
         chat, char = _seed_chat(session)
@@ -646,17 +616,12 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
         )
 
         assert captured["generated_text"] == "", (
-            "the continuation chunk was appended onto a transcript that "
-            "already carries it inside the merged bubble"
+            "the continuation chunk was appended onto a transcript that already carries it inside the merged bubble"
         )
         merged = captured["recent_messages"][-1]["content"]
-        assert merged.count("swung inward") == 1, (
-            "the audit's transcript still shows the continued beat twice"
-        )
+        assert merged.count("swung inward") == 1, "the audit's transcript still shows the continued beat twice"
 
-    async def test_an_unmerged_continuation_keeps_its_text(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_an_unmerged_continuation_keeps_its_text(self, session, no_enqueue, monkeypatch):
         """The parent bubble was swiped away mid-continuation, so the merge
         no-opped: the chunk must not be silently dropped from the audit, or
         the gates would judge an exchange that never showed its words."""
@@ -694,9 +659,7 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
 
         assert captured["generated_text"] == "and swung inward"
 
-    async def test_a_plain_turn_still_appends_its_reply(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_a_plain_turn_still_appends_its_reply(self, session, no_enqueue, monkeypatch):
         """Non-continuation turns are unchanged: the reply is the transcript's
         new tail, and the audit must receive it."""
         from services.pipeline_stages import audit_stage
@@ -733,9 +696,7 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
 
         assert captured["generated_text"] == "A fresh, unwritten reply."
 
-    async def test_a_persisted_plain_reply_is_not_listed_twice(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_a_persisted_plain_reply_is_not_listed_twice(self, session, no_enqueue, monkeypatch):
         """A plain turn whose reply is already the transcript's tail must not be
         appended again.
 
@@ -782,9 +743,7 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
 
 
 class TestTheChainSeesTheWholeConversation:
-    async def test_the_follow_up_prompt_uses_the_context_window(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_follow_up_prompt_uses_the_context_window(self, session, no_enqueue, monkeypatch):
         """A chained turn is the same conversation as a direct reply.
 
         The chain built its prompt from the Director's 8-row decision window, so
@@ -803,6 +762,7 @@ class TestTheChainSeesTheWholeConversation:
                     role=MessageRole.USER,
                     kind=MessageKind.USER,
                     content=f"Earlier line {i}",
+                    message_metadata={"audience": ["persona", f"character:{char.id}"]},
                 )
             )
         session.commit()
@@ -829,6 +789,4 @@ class TestTheChainSeesTheWholeConversation:
             }
         )
 
-        assert seen.get("count", 0) > 8, (
-            "the chained turn was prompted from the 8-row decision window"
-        )
+        assert seen.get("count", 0) > 8, "the chained turn was prompted from the 8-row decision window"

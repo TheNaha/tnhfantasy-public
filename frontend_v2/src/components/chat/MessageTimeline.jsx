@@ -17,7 +17,7 @@ export default function MessageTimeline({ fontSize = 'md', onOpenFocusEditor, on
         handlePinMessage, handleSwipe, handleGenerateSwipe, handleAvatarClick,
         handleGenerateTTS, handleMessageIllustrate, illustrateMutation,
         togglePulseGroup, setMessage, handleSendMessage, hasMoreMessages, loadOlderMessages,
-        messagesEndRef
+        messagesEndRef, directorOpen, scene,
     } = context;
 
     // Read directly from the store: the provider published the whole settings
@@ -48,7 +48,7 @@ export default function MessageTimeline({ fontSize = 'md', onOpenFocusEditor, on
     const renderRow = (item) => {
         if (item.pulseGroup) {
             const pg = item.pulseGroup;
-            const days = Math.floor((pg.totalMinutes || 0) / 1440);
+            const days = Math.floor((pg.totalMinutes || 0) / (scene?.calendar?.ticks_per_day || 1440));
             const spanLabel = days >= 360
                 ? `${Math.round((days / 360) * 10) / 10}y`
                 : days >= 14
@@ -91,6 +91,7 @@ export default function MessageTimeline({ fontSize = 'md', onOpenFocusEditor, on
             return (
                 <MessageItem
                     msg={msg}
+                    directorOpen={directorOpen}
                     linkedCharacter={speaker}
                     activeChat={activeChat}
                     canRegenerate={msg.id === lastMessageKey}
@@ -178,7 +179,7 @@ export default function MessageTimeline({ fontSize = 'md', onOpenFocusEditor, on
                             <span className="w-1 h-1 rounded-full bg-blue-400 animate-bounce" style={{ animationDelay: '300ms' }} />
                         </span>
                     </div>
-                    <DirectorReasoningHUD jobData={jobData} pendingSpeaker={pendingSpeaker} />
+                    {directorOpen && <DirectorReasoningHUD jobData={jobData} pendingSpeaker={pendingSpeaker} />}
                     <div className="px-4 py-3 rounded-2xl rounded-tl-sm text-sm bg-gray-800/50 text-gray-200 border border-gray-700/40 leading-relaxed">
                         {jobData.text ? (
                             <div className="space-y-2">

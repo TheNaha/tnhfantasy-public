@@ -7,9 +7,9 @@ from __future__ import annotations
 import asyncio
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -26,8 +26,8 @@ from core.entities import (
     Story,
     World,
 )
-from core.exceptions import NotFoundError, ValidationError
-from services.chat_utils import history_row_limit
+from core.exceptions import NotFoundError, ValidationError, WorldConflict
+from services.chat_utils import history_at_head, history_row_limit
 from infrastructure.repositories.chat_repo import ChatRepository
 from infrastructure.repositories.message_repo import MessageRepository
 from services.chronicle_service import (
@@ -53,6 +53,8 @@ router = APIRouter()
 
 
 class ChronicleProseRequest(BaseModel):
+    play_version: int | None = Field(default=None, ge=0)
+    elapsed_ticks: int | None = Field(default=None, ge=0, le=10080)
     mode: Literal["author", "continue", "author_and_continue"] = "continue"
     content: str = ""
     directive: str = ""
@@ -135,180 +137,144 @@ async def create_chronicle_prose(
     req: ChronicleProseRequest,
     session: Session = Depends(get_session),
     chat_repo: ChatRepository = Depends(get_chat_repo),
-    message_repo: MessageRepository = Depends(get_message_repo),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    """Author a literary prose passage and/or enqueue an AI prose continuation on the same timeline."""
-    from api.routes.world_vault.chats import _model_for_kind, _resolve_context_tokens, submit_llm_job
-    from services import timeline_service as _ts
-    from services.chat_utils import filter_messages_for_timeline_head
+    from infrastructure.request_dedup import deduplicated, make_key
 
-    chat = chat_repo.get(chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
+    async def execute():
+        from services import timeline_service as ts
+        from services.world_simulation import resolve_turn
 
-    authored_text = (req.content or "").strip()
-    if req.mode == "author" and not authored_text:
-        raise ValidationError("Prose content is required when mode='author'")
-
-    cutaway_loc_label, cutaway_char_names = _resolve_cutaway_labels(
-        session,
-        location_id=req.cutaway_location_id,
-        location_label=req.cutaway_location_label,
-        character_ids=req.cutaway_character_ids,
-    )
-
-    prose_meta_base: dict[str, Any] = {
-        "entry_mode": "prose",
-        "prose_pov": req.prose_pov,
-        "is_cutaway": bool(req.is_cutaway),
-        "visibility": "offscreen_cutaway" if req.is_cutaway else "on_scene",
-        "skip_state_update": bool(req.skip_state_update),
-    }
-    if req.cutaway_location_id:
-        prose_meta_base["cutaway_location_id"] = req.cutaway_location_id
-    if cutaway_loc_label:
-        prose_meta_base["cutaway_location_label"] = cutaway_loc_label
-    if req.cutaway_character_ids:
-        prose_meta_base["cutaway_character_ids"] = list(req.cutaway_character_ids)
-    if cutaway_char_names:
-        prose_meta_base["cutaway_character_names"] = cutaway_char_names
-
-    authored_msg: Message | None = None
-    commit_id: str | None = None
-    updater_job_id: str | None = None
-
-    if authored_text and req.mode in ("author", "author_and_continue"):
-        authored_msg = Message(
-            chat_id=chat_id,
-            branch_id=chat.active_branch_id,
-            role=MessageRole.STORY,
-            kind=MessageKind.PROSE,
-            content=authored_text,
-            message_metadata={**prose_meta_base, "authored_by": "user"},
-        )
-        session.add(authored_msg)
-        if getattr(chat, "play_mode", "live") != "narrative":
-            chat.play_mode = "narrative"
-        chat.updated_at = datetime.now(timezone.utc)
-        session.add(chat)
-        session.flush()
-
-        tl = _ts.timeline_for_chat(session, chat)
-        if tl is not None:
-            commit = _ts.append_commit(
+        chat = await asyncio.to_thread(chat_repo.get, chat_id)
+        if not chat:
+            raise NotFoundError("Chat", chat_id)
+        authored = req.mode != "continue"
+        if authored and not req.content.strip():
+            raise ValidationError("Write a passage first.", field="content")
+        if req.skip_state_update and req.mode != "author":
+            raise ValidationError("Book-only prose cannot request a live continuation.", field="mode")
+        timeline = ts.timeline_for_chat(session, chat)
+        if timeline is None:
+            if not req.skip_state_update:
+                raise ValidationError("Open this legacy Chat in a Chronicle before advancing it.", field="timeline_id")
+            timeline = ts.create_timeline(
                 session,
-                tl,
-                kind="cutaway_beat" if req.is_cutaway else "prose_beat",
-                message_id=authored_msg.id,
-                snapshot_after=snapshot_copy(chat.state_snapshot),
-                summary=authored_text[:140],
-                sealed=bool(req.skip_state_update),
+                world_id=chat.world_id,
+                chat_id=chat.id,
+                name=chat.name,
+                kind="chat",
+                initial_snapshot=snapshot_copy(chat.state_snapshot),
+                start_location_id=chat.location_id,
+                start_location_label=chat.story_location,
             )
-            commit_id = commit.id
-        session.commit()
-        session.refresh(authored_msg)
-
-        # Author-only prose still triggers Cutaway-aware Statekeeper unless skipped.
-        if req.mode == "author" and not req.skip_state_update and chat.character_id:
-            try:
-                from services.job_service import JobService
-                from services.updater_service import DirectorDecisionResult, enqueue_state_updater_if_needed
-
-                decision = DirectorDecisionResult(should_run_updater=True, triggered_gates=[])
-                job_service = JobService(session)
-                updater_job_id = await enqueue_state_updater_if_needed(
-                    session,
-                    chat_id=chat_id,
-                    character_id=chat.character_id,
-                    decision=decision,
-                    job_service=job_service,
-                    force=True,
-                    branch_id=chat.active_branch_id,
-                    cutaway_mode=bool(req.is_cutaway),
-                    cutaway_character_names=cutaway_char_names or None,
-                    cutaway_location_label=cutaway_loc_label or None,
-                )
-            except Exception:
-                # Non-fatal: authored prose is already persisted and committed.
-                updater_job_id = None
-
+        label, names = _resolve_cutaway_labels(
+            session,
+            location_id=req.cutaway_location_id,
+            location_label=req.cutaway_location_label,
+            character_ids=req.cutaway_character_ids,
+        )
+        prose = {
+            "entry_mode": "prose",
+            "prose_pov": req.prose_pov,
+            "is_cutaway": req.is_cutaway,
+            "visibility": "offscreen_cutaway" if req.is_cutaway else "on_scene",
+            "skip_state_update": req.skip_state_update,
+        }
+        if req.is_cutaway:
+            prose.update(
+                cutaway_location_id=req.cutaway_location_id,
+                cutaway_location_label=label,
+                cutaway_character_ids=req.cutaway_character_ids,
+                cutaway_character_names=names,
+            )
+        result = await resolve_turn(
+            session, timeline, request={**req.model_dump(), "kind": "prose", "prose_meta": prose}, viewer="director"
+        )
+        result.update(
+            mode=req.mode,
+            entry_mode="prose",
+            is_cutaway=req.is_cutaway,
+            authored_message_id=result["message_id"],
+            updater_job_id=None,
+        )
         if req.mode == "author":
-            return {
-                "mode": "author",
-                "chat_id": chat_id,
-                "message": authored_msg.model_dump(),
-                "commit_id": commit_id,
-                "updater_job_id": updater_job_id,
-            }
+            return result
+        chat = await asyncio.to_thread(session.get, Chat, result["chat_id"])
+        elapsed = (
+            req.elapsed_ticks
+            if req.elapsed_ticks is not None
+            else (0 if req.is_cutaway else ts.STORY_BEAT_BASELINE_TICKS)
+        )
+        prose.update(audience=result["audience"], elapsed_ticks=0 if authored else elapsed)
+        try:
+            result["job_id"] = await _continue_passage(session, chat, req, prose, result)
+        except Exception:
+            if not authored:
+                raise
+            # The author commit is durable: never invite a second submission of the same text.
+            session.rollback()
+            result["continuation_error"] = "Passage saved. Retry just the continuation."
+        return result
 
-    # Mode is "continue" or "author_and_continue" → enqueue streaming literary prose job
-    if getattr(chat, "play_mode", "live") != "narrative":
-        chat.play_mode = "narrative"
-        chat.updated_at = datetime.now(timezone.utc)
-        session.add(chat)
-        session.commit()
-        session.refresh(chat)
+    if idempotency_key and idempotency_key.strip():
+        return await deduplicated(make_key("prose", chat_id, req.model_dump_json(), idempotency_key.strip()), execute)
+    return await execute()
 
-    world = session.get(World, chat.world_id) if chat.world_id else None
-    max_tokens = _resolve_context_tokens(chat, session=session, kind="chat_reply")
-    history = message_repo.list_by_chat(
-        chat_id,
-        limit=history_row_limit(max_tokens),
-        newest_first=True,
-        branch_id=chat.active_branch_id,
+
+async def _continue_passage(session, chat, req, prose, result):
+    from api.routes.world_vault.chats import _model_for_kind, _resolve_context_tokens, submit_llm_job
+    from services.play_guard import require_origin
+    from services.world_knowledge import visible_messages
+
+    origin = {
+        "timeline_id": result["timeline_id"],
+        "head_commit_id": result["commit_id"],
+        "branch_id": chat.active_branch_id,
+        "play_version": result["play_version"],
+    }
+    require_origin(session, origin)
+    world = session.get(World, chat.world_id)
+    limit = _resolve_context_tokens(chat, session=session, kind="chat_reply")
+    audience = prose["audience"]
+    viewer = audience[0] if audience else "character:unidentified"
+    history = history_at_head(
+        session, chat, viewer=viewer, branch_id=chat.active_branch_id, limit=history_row_limit(limit)
     )
-    history = filter_messages_for_timeline_head(history)
-
-    prompt_blocks = app_config.get_system_prompt_blocks() or {}
-    prose_instruction = build_prose_instruction(
+    if req.is_cutaway:
+        for participant in audience[1:]:
+            history = visible_messages(history, viewer=participant)
+    instruction = build_prose_instruction(
         chat=chat,
         world=world,
         prose_pov=req.prose_pov,
-        is_cutaway=bool(req.is_cutaway),
-        cutaway_location_label=cutaway_loc_label,
-        cutaway_character_names=cutaway_char_names,
+        is_cutaway=req.is_cutaway,
+        cutaway_location_label=prose.get("cutaway_location_label"),
+        cutaway_character_names=prose.get("cutaway_character_names"),
         directive=req.directive,
-        base_story_prompt=str(prompt_blocks.get("story_continue_default") or ""),
+        base_story_prompt=str((app_config.get_system_prompt_blocks() or {}).get("story_continue_default") or ""),
     )
-
-    context_trace: dict[str, Any] = {}
-    _sys_prompt, context_messages, _sections = await asyncio.to_thread(
+    trace = {}
+    _, context, _ = await asyncio.to_thread(
         build_context,
         session,
         "chat",
         chat,
         history,
-        trace_out=context_trace,
+        trace_out=trace,
         include_roleplay_default=False,
-        user_directive=prose_instruction,
+        user_directive=instruction,
+        viewer="persona",
+        active_character_id=None,
+        **(
+            {"cutaway_character_ids": req.cutaway_character_ids, "cutaway_location_id": req.cutaway_location_id}
+            if req.is_cutaway
+            else {}
+        ),
     )
-
-    if req.is_cutaway:
-        _primary_name = None
-        if chat.character_id:
-            _pc = session.get(Character, chat.character_id)
-            _primary_name = _pc.name if _pc else None
-        _cast_label = ", ".join(cutaway_char_names) if cutaway_char_names else "the off-screen cast"
-        _loc_label = cutaway_loc_label or "the off-screen location"
-        _avoid_clause = (
-            f"Do NOT write {_primary_name}'s POV or return to {chat.story_location or 'the main scene'}. "
-            if _primary_name
-            else f"Do NOT return to {chat.story_location or 'the main scene'}. "
-        )
-        _override_body = (
-            f"[HARD POV OVERRIDE — OFF-SCREEN CUTAWAY]\n"
-            f"{_avoid_clause}"
-            f"Continue ONLY the off-screen scene at {_loc_label} focusing on {_cast_label} "
-            f"immediately after the cutaway passage above. Third-person literary prose, NO asterisks."
-        )
-        if req.directive and req.directive.strip():
-            _override_body += f"\nAuthor direction: {req.directive.strip()}"
-        context_messages = list(context_messages) + [{"role": "user", "content": _override_body}]
-
     workflow, metadata = build_chat_llm_workflow(
-        messages=context_messages,
-        chat_id=chat_id,
-        character_id=chat.character_id,
+        messages=context,
+        chat_id=chat.id,
+        character_id=None if req.is_cutaway else chat.character_id,
         model=_model_for_kind("chat_reply", req.model, session, chat=chat),
         samplers=sampler_overrides(chat),
         session=session,
@@ -316,23 +282,28 @@ async def create_chronicle_prose(
         pin_fallbacks=chat.llm_fallback_targets,
         extra_metadata={
             "branch_id": chat.active_branch_id,
-            **prose_meta_base,
+            **prose,
             "skip_director_triage": True,
+            "play_origin": origin,
         },
     )
-    if context_trace:
-        metadata["context_trace"] = context_trace
-
+    if trace:
+        metadata["context_trace"] = trace
+    require_origin(session, origin)
     job = await submit_llm_job(session, workflow, metadata)
     await asyncio.to_thread(session.commit)
-    return {
-        "mode": req.mode,
-        "job_id": job.id,
-        "chat_id": chat_id,
-        "authored_message_id": authored_msg.id if authored_msg else None,
-        "entry_mode": "prose",
-        "is_cutaway": bool(req.is_cutaway),
-    }
+    return job.id
+
+
+def _check_prose_revision(msg, content):
+    import re
+
+    meta = msg.message_metadata or {}
+    if meta.get("book_only") or meta.get("skip_state_update"):
+        return
+    if re.findall(r"\w+", content.casefold()) != re.findall(r"\w+", msg.content.casefold()):
+        reason = "Start an alternative path before this passage to change what happened."
+        raise WorldConflict(reason, field="draft", details={"conflicts": [{"field": "content", "reason": reason}]})
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +322,7 @@ def update_prose_message(
     msg = session.get(Message, message_id)
     if not msg or msg.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
+    _check_prose_revision(msg, req.content)
     save_message_revision(msg, req.content, note=req.note or "edit")
     session.add(msg)
     session.commit()
@@ -369,10 +341,12 @@ def restore_prose_revision(
     msg = session.get(Message, message_id)
     if not msg or msg.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
+    before = msg.model_copy(deep=True)
     try:
         restore_message_revision(msg, req.revision_index)
     except IndexError as exc:
         raise ValidationError("Invalid revision index") from exc
+    _check_prose_revision(before, msg.content)
     session.add(msg)
     session.commit()
     session.refresh(msg)
@@ -546,7 +520,9 @@ async def novelize_chronicle_chapter(
     if not divider or divider.chat_id != chat_id or divider.kind != MessageKind.CHAPTER_DIVIDER:
         raise NotFoundError("ChapterDivider", divider_id)
 
-    messages = message_repo.list_by_chat(chat_id, limit=2000, branch_id=chat.active_branch_id)
+    messages = history_at_head(
+        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
+    )
     book = build_chronicle_book(session, chat, messages)
     target_ch = next((c for c in book["chapters"] if c["divider_id"] == divider_id), None)
     if not target_ch or not target_ch["entries"]:
@@ -605,22 +581,42 @@ def get_chronicle_book(
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
-    messages = message_repo.list_by_chat(chat_id, limit=2000, branch_id=chat.active_branch_id)
+    messages = history_at_head(
+        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
+    )
     return build_chronicle_book(session, chat, messages)
 
 
 @router.get("/chats/{chat_id}/recap")
 def get_chronicle_recap(
     chat_id: str,
+    view: Literal["play", "director"] = "play",
     session: Session = Depends(get_session),
     chat_repo: ChatRepository = Depends(get_chat_repo),
     message_repo: MessageRepository = Depends(get_message_repo),
 ):
-    """Return a compact zero-LLM 'Previously on…' re-entry recap for a Chronicle."""
+    """Filter before counting beats, rendering summaries or naming chapters."""
+    from services.owner_moments import resolved_owner
+    from services.world_architect.additions import scene_catalog
+    from services.world_knowledge import visible_snapshot
+
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
-    messages = message_repo.list_by_chat(chat_id, limit=2000, branch_id=chat.active_branch_id)
+    chat = resolved_owner(session, chat)
+    viewer = "director" if view == "director" else "persona"
+    messages = history_at_head(session, chat, viewer=viewer, branch_id=chat.active_branch_id, limit=2000)
+    if view == "play":
+        catalog = scene_catalog(session, chat.world_id, chat.state_snapshot or {})
+        snap = visible_snapshot(chat.state_snapshot, viewer=viewer, catalog=catalog)
+        if not snap.get("scene_summary"):
+            snap["scene_summary"] = next(
+                (m.content for m in reversed(messages) if m.role in (MessageRole.USER, MessageRole.CHAR)), None
+            )
+        chat = chat.model_copy(update={"state_snapshot": snap})
+        messages = [
+            m for m in messages if m.kind != MessageKind.CHAPTER_DIVIDER or (m.message_metadata or {}).get("audience")
+        ]
     return build_chronicle_recap(session, chat, messages)
 
 
@@ -636,7 +632,9 @@ def download_chronicle_epub(
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
-    messages = message_repo.list_by_chat(chat_id, limit=2000, branch_id=chat.active_branch_id)
+    messages = history_at_head(
+        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
+    )
     book = build_chronicle_book(session, chat, messages)
     epub_bytes = render_book_epub(book, prefer_novelized=prefer_novelized)
     slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in (chat.name or "chronicle")).strip("_") or "chronicle"
@@ -694,12 +692,12 @@ def get_public_chronicle(
     message_repo: MessageRepository = Depends(get_message_repo),
 ):
     """Unauthenticated read-only Book View payload for a published Chronicle."""
-    chat = session.exec(
-        select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)
-    ).first()
+    chat = session.exec(select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)).first()
     if not chat:
         raise NotFoundError("PublishedChronicle", token)
-    messages = message_repo.list_by_chat(chat.id, limit=2000, branch_id=chat.active_branch_id)
+    messages = history_at_head(
+        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
+    )
     book = build_chronicle_book(session, chat, messages)
     book.pop("chat_id", None)
     return book
@@ -713,12 +711,12 @@ def download_public_chronicle_epub(
     message_repo: MessageRepository = Depends(get_message_repo),
 ):
     """Unauthenticated EPUB 3 download for a published Chronicle."""
-    chat = session.exec(
-        select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)
-    ).first()
+    chat = session.exec(select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)).first()
     if not chat:
         raise NotFoundError("PublishedChronicle", token)
-    messages = message_repo.list_by_chat(chat.id, limit=2000, branch_id=chat.active_branch_id)
+    messages = history_at_head(
+        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
+    )
     book = build_chronicle_book(session, chat, messages)
     epub_bytes = render_book_epub(book, prefer_novelized=prefer_novelized)
     slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in (chat.name or "chronicle")).strip("_") or "chronicle"

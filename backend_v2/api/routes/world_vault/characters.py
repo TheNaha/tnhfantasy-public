@@ -476,11 +476,7 @@ def list_characters(
         if limit is None
         else character_repo.list_page(limit, offset, world_id=world_id)
     )
-    total = (
-        len(character_repo.list(world_id=world_id))
-        if world_id
-        else total_rows(session, Character)
-    )
+    total = len(character_repo.list(world_id=world_id)) if world_id else total_rows(session, Character)
     set_page_headers(
         response,
         total=total,
@@ -1044,7 +1040,7 @@ def analyze_character_card_import(
             {
                 "id": "character",
                 "label": "Just the character",
-                "detail": "A character with the card's fields, its expressions and its embedded lorebook. No world.",
+                "detail": "Save the original card, expressions and embedded lorebook with a world home, without AI expansion.",
             },
             {
                 "id": "world",
@@ -1090,6 +1086,7 @@ async def commit_character_card_import(
             filename=filename,
             use_vision=use_vision,
         )
+
         # Own session in the thread — the request session never crosses over.
         def _commit_world():
             with get_session_sync() as _s:
@@ -1585,9 +1582,7 @@ async def generate_animated_avatar(
 
     # The prompt is built from session-loaded character columns, and only the
     # job creation below is awaited.
-    character_id, workflow, metadata = await asyncio.to_thread(
-        _animate_avatar_prep_sync, character_id, request
-    )
+    character_id, workflow, metadata = await asyncio.to_thread(_animate_avatar_prep_sync, character_id, request)
 
     # Through the shared submission path, not a bare `create_job` +
     # `enqueue`: it validates the workflow against what is installed first, so a

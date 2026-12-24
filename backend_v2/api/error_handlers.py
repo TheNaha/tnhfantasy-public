@@ -14,6 +14,7 @@ from core.exceptions import (
     ServiceUnavailableError,
     UploadValidationError,
     ValidationError,
+    WorldConflict,
 )
 from infrastructure.logging import get_logger
 
@@ -29,6 +30,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=404,
             content={"error": exc.message, "code": exc.code},
+        )
+
+    @app.exception_handler(WorldConflict)
+    async def world_conflict_handler(request: Request, exc: WorldConflict):
+        return JSONResponse(
+            status_code=409,
+            content={"error": exc.message, "code": exc.code, "field": exc.field, "details": exc.details},
         )
 
     @app.exception_handler(ValidationError)

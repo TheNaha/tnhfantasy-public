@@ -30,7 +30,6 @@ from core.entities import (
     StoryChapter,
     World,
 )
-from services.updater_service import snapshot_copy
 
 MAX_PROSE_REVISIONS = 25
 
@@ -49,6 +48,16 @@ def clean_prose_text(raw: str | None) -> str:
     if not raw:
         return ""
     return _IMAGE_MD_RE.sub("", str(raw)).strip()
+
+
+def _clock_label(world, tick):
+    from services.timeline_service import resolve_calendar
+
+    if type(tick) is not int or tick < 0:
+        return None
+    cal = resolve_calendar(world)
+    hour, minute = divmod(tick % cal["ticks_per_day"], cal["minutes_per_hour"])
+    return f"{hour:02d}:{minute:02d}"
 
 
 def build_prose_instruction(
@@ -110,7 +119,7 @@ def build_prose_instruction(
     day = wc.get("day") or 1
     phase = wc.get("time_of_day") or chat.story_time or ""
     tick = wc.get("tick")
-    hhmm = f"{(tick // 60) % 24:02d}:{tick % 60:02d}" if isinstance(tick, int) and not isinstance(tick, bool) and tick >= 0 else ""
+    hhmm = _clock_label(world, tick) or ""
     loc_now = cutaway_location_label if is_cutaway else (chat.story_location or wc.get("location") or "")
     anchor = " · ".join(p for p in (f"Day {day}", hhmm, phase, loc_now) if p)
     if anchor:
@@ -181,7 +190,11 @@ def _entry_kind(msg: Message) -> str:
         return "cutaway" if (meta.get("is_cutaway") or meta.get("visibility") == "offscreen_cutaway") else "prose"
     if kind_val == MessageKind.IMAGE.value or (msg.image_path and not (msg.content or "").strip()):
         return "image"
-    if kind_val == MessageKind.NARRATOR.value or meta.get("source") == "narrator" or meta.get("entry_mode") == "narrative_beat":
+    if (
+        kind_val == MessageKind.NARRATOR.value
+        or meta.get("source") == "narrator"
+        or meta.get("entry_mode") == "narrative_beat"
+    ):
         return "narration"
     if role_val == MessageRole.USER.value:
         return "user_dialogue"
@@ -375,11 +388,7 @@ def build_chronicle_recap(
     wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
     day = wc.get("day") if isinstance(wc.get("day"), int) else 1
     tick = wc.get("tick")
-    hhmm = (
-        f"{(tick // 60) % 24:02d}:{tick % 60:02d}"
-        if isinstance(tick, int) and not isinstance(tick, bool) and tick >= 0
-        else None
-    )
+    hhmm = _clock_label(session.get(World, chat.world_id), tick)
     phase = str(wc.get("time_of_day") or chat.story_time or "").strip() or None
     location = str(chat.story_location or wc.get("location") or "").strip() or None
 
@@ -510,14 +519,12 @@ def render_book_epub(book: dict[str, Any], *, prefer_novelized: bool = True) -> 
                 if ek == "cutaway":
                     loc = html.escape(str(entry.get("cutaway_location_label") or "Elsewhere"))
                     body_parts.append(
-                        f'<div class="cutaway"><p class="kicker">Meanwhile — {loc}</p>'
-                        f"{_paragraphs_to_xhtml(txt)}</div>"
+                        f'<div class="cutaway"><p class="kicker">Meanwhile — {loc}</p>{_paragraphs_to_xhtml(txt)}</div>'
                     )
                 elif ek in ("user_dialogue", "char_dialogue"):
                     speaker = html.escape(str(entry.get("speaker") or "Speaker"))
                     body_parts.append(
-                        f'<p><span class="speaker">{speaker}</span> '
-                        f'{html.escape(txt).replace(chr(10), "<br/>")}</p>'
+                        f'<p><span class="speaker">{speaker}</span> {html.escape(txt).replace(chr(10), "<br/>")}</p>'
                     )
                 elif ek in ("narration", "pulse"):
                     body_parts.append(f'<p class="pulse">{html.escape(txt)}</p>')
@@ -528,7 +535,7 @@ def render_book_epub(book: dict[str, Any], *, prefer_novelized: bool = True) -> 
             '<?xml version="1.0" encoding="utf-8"?>'
             '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">'
             f'<head><title>{html.escape(ch_title)}</title><link rel="stylesheet" href="style.css"/></head>'
-            f'<body>{"".join(body_parts)}</body></html>'
+            f"<body>{''.join(body_parts)}</body></html>"
         )
         chapter_files.append((filename, ch_xhtml))
         manifest_items.append(f'<item id="{ch_id}" href="{filename}" media-type="application/xhtml+xml"/>')
@@ -554,13 +561,13 @@ def render_book_epub(book: dict[str, Any], *, prefer_novelized: bool = True) -> 
         '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">'
         '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
         f'<dc:identifier id="uid">{book_uid}</dc:identifier>'
-        f'<dc:title>{html.escape(title)}</dc:title>'
-        f'<dc:creator>{html.escape(world_name)}</dc:creator>'
+        f"<dc:title>{html.escape(title)}</dc:title>"
+        f"<dc:creator>{html.escape(world_name)}</dc:creator>"
         "<dc:language>en</dc:language>"
         f'<meta property="dcterms:modified">{datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}</meta>'
         "</metadata>"
-        f'<manifest>{"".join(manifest_items)}</manifest>'
-        f'<spine>{"".join(spine_items)}</spine>'
+        f"<manifest>{''.join(manifest_items)}</manifest>"
+        f"<spine>{''.join(spine_items)}</spine>"
         "</package>"
     )
 
@@ -582,6 +589,12 @@ def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]
     """Non-destructively import a legacy Story into a Unified Chronicle (`Chat` + `Timeline`)."""
     from services import timeline_service as _ts
 
+    from core.exceptions import WorldConflict
+    from services.owner_moments import stage_conversion
+
+    source = _ts.timeline_for_story(session, story)
+    if source and _ts.resolve_moment(session, source)["rewound"]:
+        raise WorldConflict("Choose an alternative path before importing the Story.", field="play_version")
     now = datetime.now(timezone.utc)
     char_ids = list(story.character_ids or [])
     primary_char_id = char_ids[0] if char_ids else None
@@ -589,12 +602,6 @@ def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]
     loc_ids = list(story.location_ids or [])
     primary_loc_id = loc_ids[0] if loc_ids else None
     primary_loc = session.get(Location, primary_loc_id) if primary_loc_id else None
-
-    snap = snapshot_copy(None)
-    snap["upgraded_from_story_id"] = story.id
-    _story_mem = getattr(story, "memory", None) or getattr(story, "synopsis", None)
-    if _story_mem:
-        snap["scene_summary"] = str(_story_mem)[:800]
 
     new_chat = Chat(
         name=story.title or "Upgraded Chronicle",
@@ -609,14 +616,16 @@ def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]
         active_lorebook_ids=list(story.lorebook_ids or []),
         llm_model=story.llm_model,
         llm_provider_id=getattr(story, "llm_provider_id", None),
-        state_snapshot=snap,
+        persona_id=story.persona_id,
+        persona_name=story.persona_name,
+        persona_description=story.persona_description,
         created_at=now,
         updated_at=now,
     )
     session.add(new_chat)
     session.flush()
 
-    tl = _ts.timeline_for_chat(session, new_chat)
+    tl = stage_conversion(session, story, new_chat)
 
     chapters = list(
         session.exec(
@@ -645,6 +654,7 @@ def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]
         )
         session.add(divider)
         session.flush()
+        last_msg = divider
 
         beat_rows = list(
             session.exec(
@@ -708,17 +718,19 @@ def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]
             session.add(img_msg)
             session.flush()
             image_count += 1
+            last_msg = img_msg
 
-    if tl is not None:
-        _ts.append_commit(
-            session,
-            tl,
-            kind="prose_beat",
-            message_id=last_msg.id if last_msg else None,
-            snapshot_after=snapshot_copy(new_chat.state_snapshot),
-            summary=f"Upgraded legacy Story '{story.title}' ({len(chapters)} chapters, {prose_count} prose passages)",
-            sealed=True,
-        )
+    snap = _ts.resolve_moment(session, tl)["snapshot"]
+    snap["upgraded_from_story_id"] = story.id
+    _ts.append_commit(
+        session,
+        tl,
+        kind="story_upgrade",
+        message_id=last_msg.id if last_msg else None,
+        snapshot_after=snap,
+        summary=f"Upgraded legacy Story '{story.title}' ({len(chapters)} chapters, {prose_count} prose passages)",
+        sealed=True,
+    )
 
     session.commit()
     session.refresh(new_chat)

@@ -122,6 +122,9 @@ class JobSubmissionService:
                 raise ValidationError("Only failed jobs can be retried", field="status")
             if not original.workflow:
                 raise ValidationError("Job has no workflow to retry", field="workflow")
+            from services.play_guard import require_origin
+
+            require_origin(session, (original.metadata_ or {}).get("play_origin"))
 
             # Sequential double-click: a retry already exists — hand it
             # back. (The CAS below cannot see this case: after the winner
@@ -275,14 +278,10 @@ class JobSubmissionService:
 
         dialect = self.session.bind.dialect.name if self.session.bind is not None else "sqlite"
         if dialect == "postgresql":
-            predicate = text(
-                "metadata_->'diagnostics'->>'retry_of' = :retry_of"
-            ).bindparams(retry_of=original_job_id)
+            predicate = text("metadata_->'diagnostics'->>'retry_of' = :retry_of").bindparams(retry_of=original_job_id)
         else:
             predicate = func.json_extract(Job.metadata_, f"$.{JOB_DIAGNOSTICS_KEY}.retry_of") == original_job_id
-        return self.session.exec(
-            select(Job).where(predicate).order_by(Job.created_at.desc()).limit(1)
-        ).first()
+        return self.session.exec(select(Job).where(predicate).order_by(Job.created_at.desc()).limit(1)).first()
 
     async def create_and_enqueue_job(
         self,
@@ -535,6 +534,10 @@ async def submit_llm_job(
     metadata: dict[str, Any] | None = None,
 ):
     """Submit an LLM job. See `submit_job` for why this is not hand-rolled."""
+    if metadata and metadata.get("play_origin"):
+        from services.play_guard import require_origin
+
+        await asyncio.to_thread(require_origin, session, metadata["play_origin"])
     return await submit_job(session, workflow, metadata, task_type="llm")
 
 

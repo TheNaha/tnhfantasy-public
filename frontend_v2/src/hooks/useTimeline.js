@@ -66,14 +66,52 @@ export const invalidateTimelineReaders = (queryClient) => {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
+    queryClient.invalidateQueries({ queryKey: ['chronicle-recap'] });
+    queryClient.invalidateQueries({ queryKey: ['chronicle-book'] });
     invalidateVaultAggregates(queryClient);
 };
+
+export const useScene = (timelineId, view = 'play', beforeSeq = null) => useQuery({
+    queryKey: buildQueryKey(QUERY_KEYS.WORLDS, 'scene', timelineId, view, beforeSeq),
+    queryFn: ({ signal }) => {
+        const params = new URLSearchParams({ view });
+        if (beforeSeq != null) params.set('before_seq', beforeSeq);
+        return api.get(`/api/v2/timelines/${timelineId}/scene?${params}`, { signal });
+    },
+    enabled: Boolean(timelineId),
+    placeholderData: undefined,
+});
+
+// One key per logical submission. A retry may explicitly reuse the same key.
+function usePlayMutation(operation) {
+    const queryClient = useQueryClient();
+    return useMutation({
+        retry: false,
+        mutationFn: ({ timelineId, playVersion, idempotencyKey = crypto.randomUUID(), ...body }) =>
+            api.post(`/api/v2/timelines/${timelineId}/${operation}`, { ...body, play_version: playVersion }, { idempotencyKey }),
+        onSuccess: result => { if (result?.changed !== false) invalidateTimelineReaders(queryClient); },
+    });
+}
+
+export const useAct = () => usePlayMutation('act');
+export const usePulse = () => usePlayMutation('pulse');
+export const useTravel = () => usePlayMutation('travel');
+export const useIntroduce = () => usePlayMutation('introduce');
+export const useCorrect = () => usePlayMutation('correct');
+export const useForkHere = () => usePlayMutation('fork-here');
+export const useOpenStory = () => usePlayMutation('open-story');
 
 export const useRewindTimeline = () => {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: ({ timelineId, commitId }) =>
-            api.post(`/api/v2/timelines/${timelineId}/rewind`, { commit_id: commitId }),
+        retry: false,
+        mutationFn: ({ timelineId, commitId, playVersion, mode, retainInventory = false, loopNote = null }) =>
+            api.post(`/api/v2/timelines/${timelineId}/rewind`, {
+                commit_id: commitId,
+                ...(playVersion != null ? { play_version: playVersion } : {}),
+                ...(mode === 'time_loop' ? { mode, retain_inventory: retainInventory, loop_note: loopNote } : {}),
+            }),
         onSuccess: () => invalidateTimelineReaders(queryClient),
     });
 };
@@ -81,8 +119,10 @@ export const useRewindTimeline = () => {
 export const useTimeJump = () => {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: ({ timelineId, day, tick = null, phase = null, locationLabel = null, summary = null }) =>
+        retry: false,
+        mutationFn: ({ timelineId, playVersion, day, tick = null, phase = null, locationLabel = null, summary = null }) =>
             api.post(`/api/v2/timelines/${timelineId}/time-jump`, {
+                ...(playVersion != null ? { play_version: playVersion } : {}),
                 day,
                 tick,
                 phase,
@@ -98,10 +138,7 @@ export const useForkChat = () => {
     return useMutation({
         mutationFn: ({ chatId, messageId, branchName }) =>
             api.post(`/api/v2/chats/${chatId}/branches`, { message_id: messageId, branch_name: branchName ?? null }),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
-            invalidateVaultAggregates(queryClient);
-        },
+        onSuccess: () => invalidateTimelineReaders(queryClient),
     });
 };
 
@@ -110,9 +147,6 @@ export const useForkStory = () => {
     return useMutation({
         mutationFn: ({ storyId, beatId, branchName }) =>
             api.post(`/api/v2/stories/${storyId}/branches`, { beat_id: beatId, branch_name: branchName ?? null }),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
-            invalidateVaultAggregates(queryClient);
-        },
+        onSuccess: () => invalidateTimelineReaders(queryClient),
     });
 };

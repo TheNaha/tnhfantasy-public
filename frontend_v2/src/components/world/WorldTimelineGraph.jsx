@@ -18,6 +18,7 @@ import { useWorldTimelineGraph } from '../../hooks/useWorlds';
 import { invalidateTimelineReaders } from '../../hooks/useTimeline';
 import { api } from '../../api';
 import { formatWorldClock, resolveCalendar } from '../../utils/worldClock';
+import { ownerPath } from '../../utils/chronicleRoute';
 import { QueryErrorState } from '../common/QueryState';
 import TimelineMergeModal from './TimelineMergeModal';
 
@@ -183,10 +184,9 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                     : 'Saved Transfer Scenario checkpoint to World Hub'
             );
             afterTimelineWrite();
-            if (launchMode === 'story' && res?.launched?.story_id) {
-                navigate(`/story/${res.launched.story_id}`);
-            } else if (launchMode === 'chat' && res?.launched?.chat_id) {
-                navigate(`/chat/${res.launched.chat_id}`);
+            if (launchMode) {
+                const path = ownerPath(res?.launched);
+                if (path) navigate(path);
             }
         } catch (err) {
             toast.error(err?.message || 'Failed to create transfer checkpoint');
@@ -238,7 +238,8 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
             });
             toast.success('Branched new Chat timeline');
             afterTimelineWrite();
-            if (chat?.id) navigate(`/chat/${chat.id}`);
+            const path = ownerPath({ chat_id: chat?.id });
+            if (path) navigate(path);
         } catch (err) {
             toast.error(err?.message || 'Failed to branch chat timeline');
         } finally {
@@ -247,11 +248,8 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     };
 
     const handleOpenOwner = (lane) => {
-        if (lane.kind === 'chat' && lane.chat_id) {
-            navigate(`/chat/${lane.chat_id}`);
-        } else if (lane.kind === 'story' && lane.story_id) {
-            navigate(`/story/${lane.story_id}`);
-        }
+        const path = ownerPath(lane);
+        if (path) navigate(path);
     };
 
     if (isLoading) {

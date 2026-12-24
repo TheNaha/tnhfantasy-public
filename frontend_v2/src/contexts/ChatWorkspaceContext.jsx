@@ -5,6 +5,8 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useChatWorkspaceData } from '../hooks/useChatWorkspaceData';
+import { useScene, invalidateTimelineReaders } from '../hooks/useTimeline';
+import { usePlayDraft } from '../hooks/usePlayDraft';
 import { useChatWorkspaceMutations } from '../hooks/useChatWorkspaceMutations';
 import { useLLMJobResult } from '../hooks/useLLMJobResult';
 import { filesApi } from '../api/files';
@@ -77,16 +79,7 @@ export function ChatWorkspaceProvider({ children }) {
             return true;
         }
     });
-    const [contextCollapsed, setContextCollapsedRaw] = useState(() => {
-        try {
-            const saved = localStorage.getItem('cw.contextCollapsed');
-            if (saved === '1') return true;
-            if (saved === '0') return false;
-            return true; // Default closed as a slide-over drawer
-        } catch {
-            return true;
-        }
-    });
+    const [contextCollapsed, setContextCollapsedRaw] = useState(true);
 
     // Auto-balance left Chats rail vs right GM/Timeline Inspector below 1700px
     // so the center transcript never gets crushed between 4 open columns.
@@ -130,10 +123,6 @@ export function ChatWorkspaceProvider({ children }) {
     useEffect(() => {
         try { localStorage.setItem('cw.chatsCollapsed', chatsCollapsed ? '1' : '0'); } catch { /* ignore */ }
     }, [chatsCollapsed]);
-    useEffect(() => {
-        try { localStorage.setItem('cw.contextCollapsed', contextCollapsed ? '1' : '0'); } catch { /* ignore */ }
-    }, [contextCollapsed]);
-    const [message, setMessage] = useState('');
     const [renamingChatId, setRenamingChatId] = useState(null);
     const [renameValue, setRenameValue] = useState('');
     const hasCreatedChatRef = useRef(false);
@@ -204,13 +193,36 @@ export function ChatWorkspaceProvider({ children }) {
     const generatorCheckpoint = useSettingsStore((s) => s.settings?.generator?.defaultCheckpoint);
     
     const queryClient = useQueryClient();
-    const activeChatId = useWorldVaultStore(state => state.activeChatId);
+    const rememberedChatId = useWorldVaultStore(state => state.activeChatId);
     const setActiveChatId = useWorldVaultStore(state => state.setActiveChat);
-
-    const [activeBranch, setActiveBranchState] = useState(() => searchParams.get('branch'));
+    // A fork changes the route before effects run. Never render, subscribe or
+    // navigate using the previous owner during that first render.
+    const activeChatId = urlChatId || rememberedChatId;
+    const activeBranch = searchParams.get('branch');
+    const [modeChoice, setModeChoice] = useState(null);
+    const [directorScope, setDirectorScope] = useState(null);
+    const scope = `${activeChatId}:${activeBranch || 'active'}`;
+    const urlMode = searchParams.get('mode');
+    const modeKey = `${scope}:${urlMode || ''}`;
+    const composerMode = modeChoice?.key === modeKey ? modeChoice.mode : (urlMode === 'write' ? 'write' : 'speak');
+    const setComposerMode = useCallback(mode => setModeChoice({ key: modeKey, mode }), [modeKey]);
+    const directorOpen = directorScope === scope;
+    const openDirector = useCallback((tab = 'world') => {
+        setDirectorScope(scope);
+        setInspectorTab(tab);
+        setTimelineVisible(false);
+        setContextCollapsed(false);
+        setMobileTab('chat');
+    }, [scope, setContextCollapsed, setTimelineVisible]);
+    const closeDirector = useCallback(() => {
+        setDirectorScope(null);
+        setTimelineVisible(false);
+        setContextCollapsed(true);
+        setMobileTab('chat');
+    }, [setContextCollapsed, setTimelineVisible]);
+    const view = directorOpen || composerMode === 'meanwhile' || composerMode === 'direct' ? 'director' : 'play';
 
     const setActiveBranch = useCallback((branchId) => {
-        setActiveBranchState(branchId);
         setSearchParams(prev => {
             if (branchId) prev.set('branch', branchId);
             else prev.delete('branch');
@@ -219,34 +231,9 @@ export function ChatWorkspaceProvider({ children }) {
     }, [setSearchParams]);
 
     useEffect(() => {
-        const urlBranch = searchParams.get('branch');
-        if (urlBranch && urlBranch !== activeBranch) {
-            setActiveBranchState(urlBranch);
-        }
-    }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    useEffect(() => {
-        // URL -> store, only.
-        //
-        // This used to be a two-way sync, and that is why you could not change
-        // chats. The store is what `ChatSidebar` sets on click; the URL is what
-        // this effect treated as authoritative. Selecting a second chat set the
-        // store while the URL still held the first, so the next render came back
-        // through here and reset the store to the URL's chat — the selection was
-        // reverted the instant it was made, with no error and no console warning.
-        //
-        // Deleting a chat hit the same fight from the other side: the handler
-        // moved the store to the next chat, this effect pulled it back to the
-        // deleted one, and its queries 404'd and retried — the "the chat is gone"
-        // loop.
-        //
-        // So the URL is now the single writer for *which* chat is open, and
-        // `selectChat` (below) is the only thing that changes it. A deep link
-        // still works, because the URL drives the store.
-        if (urlChatId && activeChatId !== urlChatId) {
-            setActiveChatId(urlChatId);
-        }
-    }, [activeChatId, urlChatId, setActiveChatId]);
+        // Mirror only for future visits to bare /chat, never to select a route.
+        if (urlChatId && rememberedChatId !== urlChatId) setActiveChatId(urlChatId);
+    }, [rememberedChatId, urlChatId, setActiveChatId]);
 
     /**
      * Select a chat: one navigation, which is the only thing that changes it.
@@ -296,13 +283,15 @@ export function ChatWorkspaceProvider({ children }) {
     const previousChatIdRef = useRef(activeChatId);
     useEffect(() => {
         if (previousChatIdRef.current && previousChatIdRef.current !== activeChatId) {
-            setMessage('');
+            setDirectorScope(null);
+            setModeChoice(null);
+            setContextCollapsedRaw(true);
+            setTimelineVisibleRaw(false);
             setTurnDirective('');
             setPendingAttachment(null);
             setActiveCommand(null);
             setTargetCharacterId('');
             setMessageSearch('');
-            setActiveBranchState(searchParams.get('branch'));
             // `messagePageCount` is how far back THIS chat has been scrolled, so
             // it is per-chat state and was the only field this reset did not
             // clear. `useChatWorkspaceData` keys its query on it, so a user who
@@ -312,7 +301,7 @@ export function ChatWorkspaceProvider({ children }) {
             setMessagePageCount(1);
         }
         previousChatIdRef.current = activeChatId;
-    }, [activeChatId, searchParams]);
+    }, [activeChatId]);
 
     useEffect(() => {
         suggestJobIdRef.current = suggestJobId;
@@ -339,19 +328,37 @@ export function ChatWorkspaceProvider({ children }) {
     // list switches on the same debounced value so it cannot flash empty.
     const debouncedChatSearchQuery = useDebounce(chatSearchQuery, 300);
 
-    const cwData = useChatWorkspaceData({ activeChatId, activeBranch, chatSearchQuery: debouncedChatSearchQuery, messagePageCount, messageSearch, chatOffset });
+    const cwData = useChatWorkspaceData({ activeChatId, activeBranch, view, chatSearchQuery: debouncedChatSearchQuery, messagePageCount, messageSearch, chatOffset });
     const {
         chats, isChatsLoading, isChatsError, chatsError, refetchChats, queryErrors,
         searchResults, messagesData, activeChat, lorebooks, characters, worlds,
         personas, availableModels, defaultLlmConfig, systemPromptData, chatCollection, chatImages,
         collectionsMap, voices, chatJobs,
     } = cwData;
+    const sceneQuery = useScene(activeChat?.id === activeChatId ? activeChat?.timeline_id : null, view);
+    const scene = sceneQuery.data?.chat_id === activeChatId ? sceneQuery.data : null;
+    const { draft, setMessage, changeDraft, acceptDraft, draftStale, draftKey } = usePlayDraft(activeChatId, activeBranch, composerMode, scene?.play_version);
+    const message = draft.text;
     const messages = messagesData;
     const cwMutations = useChatWorkspaceMutations();
+    useEffect(() => {
+        setPendingAttachment(null);
+        setActiveCommand(null);
+        setShowMoreTools(false);
+        setPendingFateRoll(null);
+        setSuggestJobId(null);
+        suggestJobIdRef.current = null;
+    }, [draftKey]);
     const activeStreamEntries = useActiveChatStreams(activeChatId);
     const runningStreamEntries = useMemo(
-        () => activeStreamEntries.filter(item => item.jobData && item.jobData.status !== 'completed' && item.jobData.status !== 'failed' && item.jobData.status !== 'cancelled'),
-        [activeStreamEntries]
+        () => activeStreamEntries.filter(({ jobData: job }) => {
+            if (!job || ['completed', 'failed', 'cancelled'].includes(job.status)) return false;
+            const meta = job.metadata || {};
+            if (job.worldDisposition === 'superseded' || meta.world_disposition === 'superseded') return false;
+            if (job.chatId && job.chatId !== activeChatId) return false;
+            if (meta.play_origin?.timeline_id && meta.play_origin.timeline_id !== activeChat?.timeline_id) return false;
+            return view === 'director' || !(job.isCutaway || job.is_cutaway || meta.is_cutaway || job.authorOnly || meta.needs_review || meta.book_only);
+        }), [activeStreamEntries, activeChatId, activeChat?.timeline_id, view]
     );
     // A continuation is a second LLM pass over the same beat: its tokens belong
     // in the bubble they continue, not in a second "X is thinking…" row.
@@ -598,6 +605,7 @@ export function ChatWorkspaceProvider({ children }) {
 
     const { armStallTimer } = useChatStreaming({
         activeChatId,
+        view, timelineId: activeChat?.timeline_id, worldId: activeChat?.world_id,
         suggestJobIdRef,
         setMessage,
         setSuggestJobId,
@@ -666,6 +674,7 @@ export function ChatWorkspaceProvider({ children }) {
         // paid LLM jobs for one thought. Neither chat nor story write routes
         // carry an Idempotency-Key, so the server has no way to collapse them.
         if (sendingRef.current || sendMessageMutation.isPending || isGeneratingReply) return;
+        if (draftStale || (activeChat?.timeline_id && !scene)) return;
 
         const msgContentRaw = message.trim();
         if (!msgContentRaw && !pendingAttachment && !activeCommand?.noArgs) {
@@ -766,8 +775,10 @@ export function ChatWorkspaceProvider({ children }) {
             const res = await sendMessageMutation.mutateAsync({
                 chatId: chatIdToUse,
                 idempotencyKey,
-                message: { 
-                    role: role, 
+                view: 'play',
+                message: {
+                    play_version: scene?.play_version,
+                    role: role,
                     content: msgContent, 
                     lorebook_ids: selectedLorebooks, 
                     image_path: attachmentFilename, 
@@ -781,7 +792,7 @@ export function ChatWorkspaceProvider({ children }) {
                     branch_id: activeBranch || undefined,
                 }
                 });
-            setMessage('');
+            acceptDraft();
             setTurnDirective('');
             setPendingFateRoll(null);
             setPendingAttachment(null);
@@ -803,17 +814,13 @@ export function ChatWorkspaceProvider({ children }) {
                 });
                 armStallTimer(res.job_id);
             }
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, effectiveChatId) });
-            // The backend appends a timeline commit per turn; without this
-            // an open spine stays stale until remount (messages are
-            // invalidated above, the spine reads a different key).
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, effectiveChatId, 'timeline') });
-        } catch {
-            toast.error('Failed to send message');
+            invalidateTimelineReaders(queryClient);
+        } catch (err) {
+            changeDraft({ error: err?.data || { error: err?.message || 'Failed to send message.' } });
         } finally {
             sendingRef.current = false;
         }
-    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, pendingFateRoll, armStallTimer, characters, location.state?.characterId, selectChat, activeBranch]);
+    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, pendingFateRoll, armStallTimer, characters, location.state?.characterId, selectChat, activeBranch, scene, draftStale, changeDraft, acceptDraft, setMessage, activeChat?.timeline_id]);
 
     const handleSuggestClick = useCallback(async () => {
         if (!activeChatId) return;
@@ -835,7 +842,7 @@ export function ChatWorkspaceProvider({ children }) {
             setMessage(draft);
             toast.error("Failed to generate suggestion");
         }
-    }, [activeChatId, message, suggestReplyMutation]);
+    }, [activeChatId, message, suggestReplyMutation, setMessage]);
 
     const handleTextChange = useCallback((e) => {
         const val = e.target.value;
@@ -868,7 +875,7 @@ export function ChatWorkspaceProvider({ children }) {
             e.preventDefault();
             handleSendMessage();
         }
-    }, [handleSendMessage, message, activeCommand]);
+    }, [handleSendMessage, message, activeCommand, setMessage]);
 
     const handleCancelStreaming = useCallback(async () => {
         // Cancellations must also reach a continuation stream: it has no row of
@@ -943,7 +950,7 @@ export function ChatWorkspaceProvider({ children }) {
         } catch {
             toast.error('Failed to start illustration');
         }
-    }, [activeChatId, activeBranch, message, illustrateMutation]);
+    }, [activeChatId, activeBranch, message, illustrateMutation, setMessage]);
 
     const handleSaveImageToCollection = useCallback(async (collectionId, path) => {
         if (!collectionId || !path) return;
@@ -1060,7 +1067,10 @@ export function ChatWorkspaceProvider({ children }) {
                     const res = await sendMessageMutation.mutateAsync({
                         chatId: chat.id,
                         idempotencyKey: crypto.randomUUID(),
+                        view: 'play',
                         message: {
+                            play_version: chat.play_version,
+                            branch_id: chat.active_branch_id || undefined,
                             role: 'user',
                             content: held.content,
                             lorebook_ids: newSelectedLorebooks || [],
@@ -1438,6 +1448,10 @@ export function ChatWorkspaceProvider({ children }) {
     }, [messages, linkedCharacter, activeChat]);
 
     const contextValue = useMemo(() => ({
+        view, scene, sceneError: sceneQuery.error, retryScene: sceneQuery.refetch,
+        armStallTimer,
+        sceneLoading: sceneQuery.isLoading, directorOpen, openDirector, closeDirector,
+        composerMode, setComposerMode, draft, acceptDraft, changeDraft, draftStale, draftKey,
         CHAT_PAGE_SIZE,
         MAX_MESSAGE_PAGES,
         MESSAGE_PAGE_SIZE,
@@ -1634,6 +1648,9 @@ export function ChatWorkspaceProvider({ children }) {
         voices,
         worlds
     }), [
+        view, scene, sceneQuery.error, sceneQuery.refetch, sceneQuery.isLoading, directorOpen, openDirector, closeDirector,
+        armStallTimer,
+        composerMode, setComposerMode, draft, acceptDraft, changeDraft, draftStale, draftKey,
         CHAT_PAGE_SIZE, MAX_MESSAGE_PAGES, MESSAGE_PAGE_SIZE,
         activeBranch, activeChat, activeChatId, activeChatList,
         activeCommand,

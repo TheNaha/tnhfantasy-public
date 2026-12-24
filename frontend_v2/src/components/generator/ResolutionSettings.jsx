@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Lock, Unlock } from 'lucide-react';
-import NumberInput from '../common/NumberInput';
 import PresetManager from './PresetManager';
+import FastModeToggle from './FastModeToggle';
 import { useGeneratorStore } from '../../store/generatorStore';
 
 const RESOLUTION_PRESETS = [
@@ -22,6 +22,8 @@ const ResolutionSettings = memo(function ResolutionSettings() {
     const setHeight = useGeneratorStore(state => state.setHeight);
     const batchSize = useGeneratorStore(state => state.batchSize);
     const setBatchSize = useGeneratorStore(state => state.setBatchSize);
+    const fastMode = useGeneratorStore(state => state.fastMode);
+    const setFastMode = useGeneratorStore(state => state.setFastMode);
     const aspectRatioLocked = useGeneratorStore(state => state.aspectRatioLocked);
     const setAspectRatioLocked = useGeneratorStore(state => state.setAspectRatioLocked);
 
@@ -55,7 +57,7 @@ const ResolutionSettings = memo(function ResolutionSettings() {
     const renderLockIcon = (param) => (
         <button
             onClick={() => toggleParamLock(param)}
-            className={`ml-2 no-touch-padding shrink-0 h-10 w-10 p-1 rounded-md border transition-all flex items-center justify-center ${lockedParams[param]} ? 'bg-red-500/20 text-red-400 border-red-500/50' : 'bg-transparent text-gray-600 hover:text-gray-400 border-transparent hover:bg-white/5'}`}
+            className={`ml-2 no-touch-padding shrink-0 h-10 w-10 p-1 rounded-md border transition-all flex items-center justify-center ${lockedParams[param] ? 'bg-red-500/20 text-red-400 border-red-500/50' : 'bg-transparent text-gray-600 hover:text-gray-400 border-transparent hover:bg-white/5'}`}
             title={lockedParams[param] ? "Unlock parameter" : "Lock parameter (prevent auto-change)"}
             aria-label={lockedParams[param] ? "Unlock parameter" : "Lock parameter"}
         >
@@ -157,6 +159,10 @@ const ResolutionSettings = memo(function ResolutionSettings() {
                     max={16}
                     className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm focus:ring-2 focus:ring-blue-500/50 outline-none transition-all glow-focus disabled:opacity-50 disabled:cursor-not-allowed"
                 />
+            </div>
+
+            <div className="pt-2 border-t border-white/5">
+                <FastModeToggle fastMode={fastMode} setFastMode={setFastMode} />
             </div>
         </div>
     );

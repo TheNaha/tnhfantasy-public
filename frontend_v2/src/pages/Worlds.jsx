@@ -24,6 +24,7 @@ import MacroTextarea from '../components/common/MacroTextarea';
 import { buildMacroCtx } from '../utils/macroTokens';
 import { assetUrl } from '../utils/assetUrl';
 import EnterWorldModal from '../components/chat/EnterWorldModal';
+import { ownerPath } from '../utils/chronicleRoute';
 
 const FORM_FIELDS = [
     { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'World name' },
@@ -165,10 +166,10 @@ export default function Worlds() {
             actions={
                 <>
                     <button
-                        onClick={() => navigate('/world-architect')}
+                        onClick={() => navigate('/world-architect?tab=card')}
                         className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3.5 py-2 font-medium text-emerald-300 transition hover:bg-emerald-500/25"
                     >
-                        <Wand2 size={16} /> World Architect
+                        <Wand2 size={16} /> Import a card
                     </button>
                     <button
                         onClick={() => { resetForm(); setShowForm(true); }}
@@ -251,6 +252,10 @@ export default function Worlds() {
                                 onDelete={handleDelete}
                                 onOpen={setSelectedWorld}
                                 onOpenHub={() => navigate(`/worlds/${world.id}`)}
+                                onResume={() => {
+                                    const path = ownerPath(world.resume);
+                                    if (path) navigate(path);
+                                }}
                                 onEnterWorld={() => setEnterWorldConfig({ worldId: world.id, mode: 'chat' })}
                             />
                         );
@@ -303,6 +308,10 @@ export default function Worlds() {
                                             onDelete={handleDelete}
                                             onOpen={setSelectedWorld}
                                             onOpenHub={() => navigate(`/worlds/${world.id}`)}
+                                            onResume={() => {
+                                                const path = ownerPath(world.resume);
+                                                if (path) navigate(path);
+                                            }}
                                             onEnterWorld={() => setEnterWorldConfig({ worldId: world.id, mode: 'chat' })}
                                         />
                                     ))}
@@ -354,8 +363,17 @@ export default function Worlds() {
     );
 }
 
-function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld }) {
+function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onResume, onEnterWorld }) {
     const cal = resolveCalendar(world);
+    const resumePath = world.resume?.played_at ? ownerPath(world.resume) : null;
+    const resumeClock = resumePath
+        ? formatWorldClock(
+            cal,
+            world.resume.day ?? world.resume.world_clock?.day ?? 1,
+            world.resume.tick ?? world.resume.world_clock?.tick ?? null,
+            world.resume.phase ?? world.resume.world_clock?.phase
+        )
+        : null;
     const coverSrc = (world.resolved_cover_image_path || world.cover_image_path)
         ? assetUrl(world.resolved_cover_image_path || world.cover_image_path)
         : null;
@@ -412,7 +430,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
                                 onClick={(e) => { e.stopPropagation(); onEnterWorld(); }}
                                 className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-2xs font-bold text-gray-950 shadow transition-colors"
                             >
-                                Play
+                                New life
                             </button>
                         )}
                         {onOpenHub && (
@@ -430,6 +448,19 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
             <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                 {world.description && (
                     <p className="text-xs text-gray-400 line-clamp-2"><MacroText text={world.description} ctx={buildMacroCtx({})} /></p>
+                )}
+                {resumePath && (
+                    <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onResume?.(); }}
+                        aria-label={`Resume ${world.resume.name || world.name}`}
+                        className="w-full rounded-xl border border-cyan-400/25 bg-cyan-950/20 px-3 py-2 text-left transition hover:border-cyan-300/50 hover:bg-cyan-950/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                    >
+                        <span className="block truncate text-xs font-semibold text-cyan-100">Resume · {world.resume.name || 'Last played'}</span>
+                        <span className="mt-0.5 block truncate text-2xs text-cyan-100/65">
+                            {[world.resume.persona_name || 'Traveler', world.resume.location, resumeClock].filter(Boolean).join(' · ')}
+                        </span>
+                    </button>
                 )}
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-3 text-xs text-gray-400">
@@ -716,7 +747,7 @@ function WorldDashboardModal({ worldId, worldPreview, onClose, onEnterWorld, onN
                                     items={chats}
                                     emptyActionLabel="Start a chat"
                                     onEmptyAction={() => onEnterWorld ? onEnterWorld('chat') : onNavigate('/chat', { worldId, newChat: true })}
-                                    onSelect={(id) => onNavigate(`/chat/${id}`)}
+                                    onSelect={(id) => onNavigate(ownerPath({ chat_id: id }))}
                                 />
                                 <CompactSessionSection
                                     title="Stories"
@@ -725,7 +756,7 @@ function WorldDashboardModal({ worldId, worldPreview, onClose, onEnterWorld, onN
                                     items={stories}
                                     emptyActionLabel="Start a story"
                                     onEmptyAction={() => onEnterWorld ? onEnterWorld('story') : onNavigate('/story', { worldId, newStory: true })}
-                                    onSelect={(id) => onNavigate(`/story/${id}`)}
+                                    onSelect={(id) => onNavigate(ownerPath({ story_id: id }))}
                                 />
                                 <WorldTimelinesSection
                                     worldId={worldId}
@@ -1061,13 +1092,13 @@ function WorldTimelinesSection({ worldId, onNavigate, onStartOne }) {
                     {timelines.map((t) => {
                         const depth = depthById.get(t.id) || 0;
                         const isRewound = t.head_commit_id && t.tip && t.head_commit_id !== t.tip.id;
-                        const ownerPath = t.chat_id ? `/chat/${t.chat_id}` : t.story_id ? `/story/${t.story_id}` : null;
+                        const path = ownerPath(t);
                         return (
                             <button
                                 key={t.id}
                                 type="button"
-                                disabled={!ownerPath}
-                                onClick={() => ownerPath && onNavigate(ownerPath)}
+                                disabled={!path}
+                                onClick={() => path && onNavigate(path)}
                                 data-testid={`world-timeline-lane-${t.id}`}
                                 className="w-full text-left text-xs text-gray-300 bg-gray-800/60 rounded-lg px-3 py-2 hover:bg-gray-800 transition-colors disabled:opacity-50"
                                 style={{ marginLeft: Math.min(depth, 6) * 18 }}

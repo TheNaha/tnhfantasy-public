@@ -20,11 +20,60 @@ deltas back to the base tables.
 from __future__ import annotations
 
 import copy
-from typing import Any
+from typing import Any, Literal
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
 from core.entities import Character, Location, World
+
+
+class SceneObject(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    holder: str = Field(pattern=r"^(persona|(character|location):.+)$")
+    portable: bool = True
+    condition: Literal["intact", "damaged", "broken"] = "intact"
+    character_id: str | None = None
+
+
+class Transit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    depart_at: int = Field(ge=0)
+    arrive_at: int = Field(ge=0)
+
+
+class NpcPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    id: str = Field(min_length=1)
+    actor_id: str = Field(min_length=1)
+    goal: str = Field(min_length=1)
+    location_id: str = Field(min_length=1)
+    due_day: int = Field(ge=1, le=2_147_483_647)
+    due_tick: int = Field(ge=0)
+    action: Literal["visit", "meet", "give", "repair", "tell", "attempt"]
+    object_id: str | None = None
+    target_id: str | None = None
+    thread_id: str | None = None
+    status: Literal["pending", "completed", "blocked", "missed"] = "pending"
+    cause_event_id: str | None = None
+    in_transit: Transit | None = None
+
+    @model_validator(mode="after")
+    def check_requirements(self):
+        if self.action in ("meet", "give", "tell") and (not self.target_id or self.target_id == self.actor_id):
+            raise ValueError("Choose another character for the meeting, gift or disclosure.")
+        if self.action in ("give", "repair") and not self.object_id:
+            raise ValueError("Choose an object for this plan.")
+        if self.action == "tell" and not self.thread_id:
+            raise ValueError("Choose a known fact to disclose.")
+        if self.in_transit and (self.in_transit.arrive_at < self.in_transit.depart_at or self.status != "pending"):
+            raise ValueError("Only pending trips with a valid arrival can be in transit.")
+        return self
+
 
 # ── Coarse Statekeeper Domains (System 1 -> Statekeeper) ────────────────────
 # Replaces 16 noisy micro-gates with 4 clear domains.
@@ -94,11 +143,17 @@ def normalize_whereabouts_entry(raw: Any) -> dict[str, Any] | None:
         return {"location": loc, "activity": "Present (live scene)"}
     if isinstance(raw, dict):
         loc = str(raw.get("location") or raw.get("station") or "").strip()
-        if not loc:
+        if not loc and not raw.get("location_id"):
             return None
         entry: dict[str, Any] = {"location": loc}
+        if raw.get("location_id"):
+            entry["location_id"] = str(raw["location_id"])
+        if type(raw.get("tick")) is int:
+            entry["tick"] = raw["tick"]
         if raw.get("station"):
             entry["station"] = str(raw["station"]).strip()
+            if not raw.get("location"):
+                entry.pop("location", None)
         if isinstance(raw.get("day"), int):
             entry["day"] = raw["day"]
         if isinstance(raw.get("phase"), str) and raw["phase"].strip():
@@ -123,6 +178,8 @@ def extract_whereabouts_map(state_snapshot: dict[str, Any] | None) -> dict[str, 
             continue
         norm = normalize_whereabouts_entry(val)
         if norm is not None:
+            if norm.get("station"):
+                norm.setdefault("location", norm["station"])
             norm["actor"] = str(name).strip()
             out[key] = norm
     return out
@@ -334,6 +391,7 @@ def normalize_relationship_arcs(state_snapshot: dict[str, Any] | None) -> list[d
         entry: dict[str, Any] = {
             "name": name,
             "target_type": str(item.get("target_type") or "character").strip().lower(),
+            **{k: item[k] for k in ("target_id", "audience", "cause_event_id") if k in item},
             "stage": str(item.get("stage") or item.get("status") or "Acquaintance").strip()[:48],
             "impression": _trim_word(str(item.get("impression") or item.get("summary") or ""), 180),
             "last_shift_reason": _trim_word(str(item.get("last_shift_reason") or item.get("reason") or ""), 140),
@@ -396,12 +454,18 @@ def normalize_factions(state_snapshot: dict[str, Any] | None) -> list[dict[str, 
             status = str(item.get("status") or "").strip()[:40]
             if not status:
                 status = (
-                    "hunted" if heat >= 70
-                    else "watched" if heat >= 35
-                    else "allied" if standing >= 50
-                    else "trusted" if standing >= 20
-                    else "hostile" if standing <= -40
-                    else "wary" if standing <= -15
+                    "hunted"
+                    if heat >= 70
+                    else "watched"
+                    if heat >= 35
+                    else "allied"
+                    if standing >= 50
+                    else "trusted"
+                    if standing >= 20
+                    else "hostile"
+                    if standing <= -40
+                    else "wary"
+                    if standing <= -15
                     else "neutral"
                 )
             out.append(
@@ -438,6 +502,30 @@ def normalize_timeline_state(raw: dict[str, Any] | None) -> dict[str, Any]:
         snap["location_states"] = norm_ls
     if isinstance(snap.get("world_flags"), list):
         snap["world_flags"] = normalize_world_flags(snap)
+    for key, schema in (("objects", SceneObject), ("npc_plans", NpcPlan)):
+        if key not in snap:
+            continue
+        cleaned = {}
+        rows = snap[key] if isinstance(snap[key], list) else []
+        for row in rows:
+            try:
+                valid = schema.model_validate(row)
+            except ValueError:
+                continue
+            cleaned.setdefault(valid.id, valid.model_dump(exclude_none=True))
+        if len(cleaned) != len(rows) or not isinstance(snap[key], list):
+            warning = f"Some {key} could not be placed. Review them in Director."
+            if warning not in snap.get("placement_warnings", []):
+                snap.setdefault("placement_warnings", []).append(warning)
+        snap[key] = list(cleaned.values())
+    if "scene_character_ids" in snap:
+        raw_ids = snap["scene_character_ids"]
+        roster = [i for i in raw_ids if isinstance(i, str) and i] if isinstance(raw_ids, list) else []
+        if not isinstance(raw_ids, list) or len(roster) != len(raw_ids):
+            warning = "Some participants could not be placed. Review them in Director."
+            if warning not in snap.get("placement_warnings", []):
+                snap.setdefault("placement_warnings", []).append(warning)
+        snap["scene_character_ids"] = list(dict.fromkeys(roster))
     return snap
 
 
@@ -561,21 +649,74 @@ def merge_state_deltas(
         snap["world_flags"] = merged_flags[-25:]
 
     # 5. consequence_threads — structured causal consequences/rumors with scope & witnesses
-    _STOPWORDS = frozenset({
-        "the", "a", "an", "of", "in", "at", "to", "is", "was", "were", "are", "for", "on", "and", "or",
-        "with", "from", "that", "this", "by", "as", "her", "his", "its", "their", "who", "what", "be",
-        "been", "has", "have", "had", "not", "into", "over", "under", "about", "while", "after", "before",
-        "during", "also", "still", "possibly", "raising", "leaving", "openly", "finds", "found", "held",
-        "kept", "made", "used", "being", "them", "they", "she", "he", "it",
-    })
+    _STOPWORDS = frozenset(
+        {
+            "the",
+            "a",
+            "an",
+            "of",
+            "in",
+            "at",
+            "to",
+            "is",
+            "was",
+            "were",
+            "are",
+            "for",
+            "on",
+            "and",
+            "or",
+            "with",
+            "from",
+            "that",
+            "this",
+            "by",
+            "as",
+            "her",
+            "his",
+            "its",
+            "their",
+            "who",
+            "what",
+            "be",
+            "been",
+            "has",
+            "have",
+            "had",
+            "not",
+            "into",
+            "over",
+            "under",
+            "about",
+            "while",
+            "after",
+            "before",
+            "during",
+            "also",
+            "still",
+            "possibly",
+            "raising",
+            "leaving",
+            "openly",
+            "finds",
+            "found",
+            "held",
+            "kept",
+            "made",
+            "used",
+            "being",
+            "them",
+            "they",
+            "she",
+            "he",
+            "it",
+        }
+    )
 
     def _content_tokens(text: str) -> set[str]:
         import re as _re
 
-        return {
-            w for w in _re.findall(r"[a-z0-9]{3,}", (text or "").lower())
-            if w not in _STOPWORDS
-        }
+        return {w for w in _re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if w not in _STOPWORDS}
 
     def _find_similar_thread(existing: list[dict[str, Any]], summary: str, tid: str) -> int | None:
         toks = _content_tokens(summary)
@@ -640,18 +781,26 @@ def merge_state_deltas(
                 if status not in ("active", "escalating", "resolved"):
                     status = "active"
                 raw_wit = item.get("witnesses") or []
-                witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+                witnesses = (
+                    [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+                )
                 raw_known = item.get("known_by") or []
-                known_by = [str(w).strip()[:60] for w in raw_known if str(w).strip()][:12] if isinstance(raw_known, list) else []
+                known_by = (
+                    [str(w).strip()[:60] for w in raw_known if str(w).strip()][:12]
+                    if isinstance(raw_known, list)
+                    else []
+                )
                 visibility = str(item.get("visibility") or "").strip().lower()
                 if visibility not in ("offscreen_cutaway", "on_scene", "public"):
                     visibility = ""
                 existing_match = None
                 _prev_idx = by_id.get(tid.lower())
-                if _prev_idx is None:
+                if _prev_idx is None and "audience" not in item:
                     _prev_idx = by_sum.get(summary.lower())
-                if _prev_idx is None:
-                    _prev_idx = _find_similar_thread(merged_threads, summary, tid)
+                    if _prev_idx is None:
+                        _prev_idx = _find_similar_thread(merged_threads, summary, tid)
+                    if _prev_idx is not None and "audience" in merged_threads[_prev_idx]:
+                        _prev_idx = None
                 if _prev_idx is not None:
                     existing_match = merged_threads[_prev_idx]
                     # Reuse the existing ID so evolving facts update in place
@@ -662,15 +811,8 @@ def merge_state_deltas(
                     prev_scope = str(existing_match.get("scope") or "local").strip().lower()
                     if _SCOPE_RANK.get(prev_scope, 0) > _SCOPE_RANK.get(scope, 0):
                         scope = prev_scope
-                    # Merge witnesses without duplicates.
-                    merged_wit: list[str] = []
-                    seen_w: set[str] = set()
-                    for w in list(existing_match.get("witnesses") or []) + witnesses:
-                        wl = str(w).strip().lower()
-                        if wl and wl not in seen_w:
-                            seen_w.add(wl)
-                            merged_wit.append(str(w).strip()[:60])
-                    witnesses = merged_wit[:8]
+                    # Disclosure changes knowledge, not who saw the original event.
+                    witnesses = list(existing_match.get("witnesses") or [])
                     # Merge epistemic known_by set without duplicates.
                     merged_kb: list[str] = []
                     seen_kb: set[str] = set()
@@ -692,7 +834,9 @@ def merge_state_deltas(
                     "id": tid,
                     "summary": summary,
                     "scope": scope,
-                    "location": str(item.get("location") or (snap.get("world_clock") or {}).get("location") or "").strip()[:80],
+                    "location": str(
+                        item.get("location") or (snap.get("world_clock") or {}).get("location") or ""
+                    ).strip()[:80],
                     "witnesses": witnesses,
                     **({"known_by": known_by} if known_by else {}),
                     **({"visibility": visibility} if visibility else {}),
@@ -700,14 +844,17 @@ def merge_state_deltas(
                     "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else eff_day,
                     "updated_phase": str(item.get("updated_phase") or eff_phase or "").strip()[:40],
                     **_extract_deadline_fields(item, existing=existing_match),
+                    **_evidence_fields(item, existing_match),
                 }
             else:
                 continue
             idx = by_id.get(rec["id"].lower())
-            if idx is None:
+            if idx is None and "audience" not in rec:
                 idx = by_sum.get(rec["summary"].lower())
-            if idx is None:
-                idx = _find_similar_thread(merged_threads, rec["summary"], rec["id"])
+                if idx is None:
+                    idx = _find_similar_thread(merged_threads, rec["summary"], rec["id"])
+                if idx is not None and "audience" in merged_threads[idx]:
+                    idx = None
             if idx is not None:
                 old_sum = merged_threads[idx].get("summary", "").lower()
                 if old_sum in by_sum and by_sum[old_sum] == idx:
@@ -776,7 +923,11 @@ def merge_state_deltas(
             if not nm:
                 continue
             idx = by_fname.get(nm.lower())
-            cur = dict(merged_factions[idx]) if idx is not None else {"name": nm, "standing": 0, "heat": 0, "status": "neutral", "note": ""}
+            cur = (
+                dict(merged_factions[idx])
+                if idx is not None
+                else {"name": nm, "standing": 0, "heat": 0, "status": "neutral", "note": ""}
+            )
             if isinstance(item.get("standing_delta"), (int, float)):
                 cur["standing"] = max(-100, min(100, int(cur["standing"]) + int(item["standing_delta"])))
             elif isinstance(item.get("standing"), (int, float)):
@@ -790,8 +941,19 @@ def merge_state_deltas(
             else:
                 h, s_val = cur["heat"], cur["standing"]
                 cur["status"] = (
-                    "hunted" if h >= 70 else "watched" if h >= 35 else "allied" if s_val >= 50
-                    else "trusted" if s_val >= 20 else "hostile" if s_val <= -40 else "wary" if s_val <= -15 else "neutral"
+                    "hunted"
+                    if h >= 70
+                    else "watched"
+                    if h >= 35
+                    else "allied"
+                    if s_val >= 50
+                    else "trusted"
+                    if s_val >= 20
+                    else "hostile"
+                    if s_val <= -40
+                    else "wary"
+                    if s_val <= -15
+                    else "neutral"
                 )
             if item.get("note"):
                 cur["note"] = _trim_word(str(item["note"]), 160)
@@ -857,11 +1019,34 @@ def _extract_deadline_fields(item: dict[str, Any], existing: dict[str, Any] | No
         out["deadline_label"] = existing["deadline_label"].strip()[:80]
     return out
 
+
 def _slugify_thread_id(text: str) -> str:
     import re
 
     slug = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
-    return (slug[:48] or "thread")
+    return slug[:48] or "thread"
+
+
+def _evidence_fields(item: dict, existing: dict | None = None) -> dict:
+    out = {}
+    for source in (existing or {}, item):
+        if "audience" in source and "audience" not in out:
+            raw = source.get("audience")
+            out["audience"] = (
+                list(
+                    dict.fromkeys(
+                        k
+                        for k in raw
+                        if isinstance(k, str) and (k in ("public", "persona") or k.startswith("character:"))
+                    )
+                )
+                if isinstance(raw, list)
+                else []
+            )
+        for key in ("cause_event_id", "location_id"):
+            if isinstance(source.get(key), str) and source[key]:
+                out.setdefault(key, source[key])
+    return out
 
 
 def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -894,7 +1079,11 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
         raw_wit = item.get("witnesses") or []
         witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
         raw_kb = item.get("known_by") or []
-        known_by = [str(w).strip()[:60] for w in raw_kb if str(w).strip()][:12] if isinstance(raw_kb, list) else list(witnesses)
+        known_by = (
+            [str(w).strip()[:60] for w in raw_kb if str(w).strip()][:12]
+            if isinstance(raw_kb, list)
+            else list(witnesses)
+        )
         visibility = str(item.get("visibility") or "").strip().lower()
         entry = {
             "id": tid,
@@ -908,6 +1097,7 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
             "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else 1,
             "updated_phase": str(item.get("updated_phase") or "").strip()[:40],
             **_extract_deadline_fields(item),
+            **_evidence_fields(item),
         }
         out.append(entry)
     return out
@@ -957,6 +1147,12 @@ def resolve_world_overlay(
     if not world:
         return {}
 
+    if state_snapshot is not None and (characters is None or locations is None):
+        from services.world_architect.additions import catalog_at, revision_of
+
+        catalog = catalog_at(session, world_id, revision_of(state_snapshot), kinds=("character", "location"))
+        characters = list(catalog["characters"].values())
+        locations = list(catalog["locations"].values())
     snap = normalize_timeline_state(state_snapshot)
     wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
     tick = wc.get("tick") if isinstance(wc.get("tick"), int) else None
@@ -993,11 +1189,15 @@ def resolve_world_overlay(
 
     # Materialise preloads defensively: presence consumes its copies first,
     # so a one-shot iterable here would silently exhaust (reviewer nit).
-    characters = list(characters) if characters is not None else list(
-        session.exec(select(Character).where(Character.world_id == world_id)).all()
+    characters = (
+        list(characters)
+        if characters is not None
+        else list(session.exec(select(Character).where(Character.world_id == world_id)).all())
     )
-    locations = list(locations) if locations is not None else list(
-        session.exec(select(Location).where(Location.world_id == world_id)).all()
+    locations = (
+        list(locations)
+        if locations is not None
+        else list(session.exec(select(Location).where(Location.world_id == world_id)).all())
     )
 
     char_overlays: dict[str, dict[str, Any]] = {}
@@ -1031,6 +1231,9 @@ def resolve_world_overlay(
             "tick": presence.get("tick"),
             "phase": presence.get("phase"),
             "location": wc.get("location"),
+            "time_of_day": presence.get("phase"),
+            "location_id": wc.get("location_id"),
+            "sub_location": wc.get("sub_location"),
         },
         "characters": char_overlays,
         "locations": loc_overlays,

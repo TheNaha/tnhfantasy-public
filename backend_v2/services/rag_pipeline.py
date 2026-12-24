@@ -20,6 +20,56 @@ from infrastructure.logging import get_logger
 logger = get_logger("rag_pipeline")
 
 
+def _catalog_ids(catalog: dict | None, key: str) -> set[str] | None:
+    """Return a catalog ID set, or None when this catalog does not constrain the kind."""
+    if catalog is None:
+        return None
+    if not isinstance(catalog, dict):
+        return set()
+    if key not in catalog:
+        return None
+    rows = catalog.get(key)
+    return set(rows) if isinstance(rows, dict) else set()
+
+
+def _catalog_allows_viewer(catalog: dict | None, viewer: str | None) -> bool:
+    if viewer in (None, "director", "persona", "public"):
+        return True
+    if not isinstance(viewer, str) or not viewer.startswith("character:"):
+        return False
+    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
+        return False
+    characters = _catalog_ids(catalog, "characters")
+    return characters is None or viewer.removeprefix("character:") in characters
+
+
+def _memory_visible_to(memory: CharacterMemory, *, viewer: str | None, catalog: dict | None) -> bool:
+    if viewer is None or viewer == "director":
+        return True
+    if not _catalog_allows_viewer(catalog, viewer):
+        return False
+    from services.memory_extraction import memory_audience_from_tags
+
+    audience = memory_audience_from_tags(memory.tags)
+    characters = _catalog_ids(catalog, "characters")
+    if catalog is not None and characters is None:
+        return False
+    if (
+        audience is not None
+        and characters is not None
+        and any(key.startswith("character:") and key.removeprefix("character:") not in characters for key in audience)
+    ):
+        return False
+    if audience is None:
+        # Authored canon is legacy-safe; an unscoped extracted memory may contain
+        # facts from a private passage and has no evidence-based viewer boundary.
+        tags = memory.tags if isinstance(memory.tags, list) else []
+        return memory.timeline_id is None and memory.source_kind in (None, "canon") and "auto-extracted" not in tags
+    from services.world_knowledge import allows
+
+    return allows(audience, viewer)
+
+
 def _is_postgres(session: Session) -> bool:
     bind = getattr(session, "bind", None)
     return bool(bind and getattr(bind, "dialect", None) and bind.dialect.name == "postgresql")
@@ -98,6 +148,8 @@ def search_memories(
     q_vec: list[float] | None = None,
     q_vec_computed: bool = False,
     timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
 ) -> list[CharacterMemory]:
     """Search a character's memories semantically (pgvector) with a keyword fallback.
 
@@ -106,6 +158,8 @@ def search_memories(
     - Otherwise (SQLite, RAG disabled, or embedding model unavailable): ILIKE
       content match, or recency order when there is no query.
     - touch_last_accessed: stamps retrieved memories (used by the recall_memory agent tool).
+    - viewer/catalog: apply an actor-safe, as-of-world projection; omitting both
+      preserves legacy callers, including standalone Story retrieval.
     - q_vec: a precomputed query embedding. Pass it (with
       ``q_vec_computed=True``) from a caller that has already computed the
       vector off the event loop.
@@ -117,6 +171,22 @@ def search_memories(
     here would have made the control mean "no memory at all", and the prompt
     would silently lose the character's history.
     """
+    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
+        return []
+    catalog_characters = _catalog_ids(catalog, "characters")
+    if (
+        isinstance(viewer, str)
+        and viewer.startswith("character:")
+        and viewer.removeprefix("character:") != character_id
+    ):
+        return []
+    if (
+        limit <= 0
+        or not _catalog_allows_viewer(catalog, viewer)
+        or catalog_characters is not None
+        and character_id not in catalog_characters
+    ):
+        return []
     rag_on = rag_enabled()
     query = (query or "").strip()
     if not q_vec_computed:
@@ -151,8 +221,7 @@ def search_memories(
                 _not_loop_only,
                 CharacterMemory.embedding.cosine_distance(q_vec) < rag_max_distance(),
             )
-            .order_by(CharacterMemory.embedding.cosine_distance(q_vec))
-            .limit(limit)
+            .order_by(CharacterMemory.embedding.cosine_distance(q_vec), CharacterMemory.id)
         )
     else:
         stmt = select(CharacterMemory).where(
@@ -162,19 +231,37 @@ def search_memories(
         )
         if query:
             stmt = stmt.where(
-                func.lower(CharacterMemory.content).like(
-                    like_contains(query.lower()), escape=LIKE_ESCAPE_CHAR
-                )
+                func.lower(CharacterMemory.content).like(like_contains(query.lower()), escape=LIKE_ESCAPE_CHAR)
             )
         else:
             stmt = stmt.order_by(
                 CharacterMemory.last_accessed_at.desc(),
                 CharacterMemory.importance.desc(),
                 CharacterMemory.created_at.desc(),
+                CharacterMemory.id,
             )
-        stmt = stmt.limit(limit)
 
-    memories = list(session.exec(stmt).all())
+    if viewer is None or viewer == "director":
+        memories = list(session.exec(stmt.limit(limit)).all())
+    else:
+        # Audience is stored in the JSON tags for backward-compatible memory
+        # rows. Page in rank order until the visible limit is filled so hidden
+        # rows cannot consume slots ahead of an eligible hit.
+        memories = []
+        page_size = max(32, min(256, limit * 4))
+        offset = 0
+        while len(memories) < limit:
+            page = list(session.exec(stmt.offset(offset).limit(page_size)).all())
+            if not page:
+                break
+            offset += len(page)
+            for memory in page:
+                if _memory_visible_to(memory, viewer=viewer, catalog=catalog):
+                    memories.append(memory)
+                    if len(memories) >= limit:
+                        break
+            if len(page) < page_size:
+                break
 
     if touch_last_accessed and memories:
         now = datetime.now(timezone.utc)
@@ -195,6 +282,8 @@ def search_lorebook_entries(
     q_vec_computed: bool = False,
     skip_reranker: bool = False,
     timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
 ) -> list[LorebookEntry]:
     """Retrieve the top-``limit`` most relevant entries across lorebooks.
 
@@ -216,10 +305,27 @@ def search_lorebook_entries(
     keyword / recency fallback below still runs, so an activated lorebook keeps
     contributing to the prompt. The settings UI describes exactly this, so
     returning [] here would have made lorebooks silently inert.
+
+    A supplied ``catalog`` restricts book and entry IDs to the life revision;
+    ``viewer`` is passed through to hybrid retrieval. With neither supplied,
+    the standalone legacy behavior is unchanged.
     """
     rag_on = rag_enabled()
     query = (query or "").strip()
-    if not lorebook_ids:
+    if limit <= 0 or not lorebook_ids or not _catalog_allows_viewer(catalog, viewer):
+        return []
+    if catalog is not None and (
+        not isinstance(catalog, dict) or "lorebooks" not in catalog or "lorebook_entries" not in catalog
+    ):
+        return []
+
+    catalog_lorebooks = _catalog_ids(catalog, "lorebooks")
+    if catalog_lorebooks is not None:
+        lorebook_ids = [lorebook_id for lorebook_id in lorebook_ids if lorebook_id in catalog_lorebooks]
+        if not lorebook_ids:
+            return []
+    catalog_entry_ids = _catalog_ids(catalog, "lorebook_entries")
+    if catalog_entry_ids is not None and not catalog_entry_ids:
         return []
 
     from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
@@ -241,6 +347,8 @@ def search_lorebook_entries(
                     limit=limit,
                     skip_reranker=skip_reranker,
                     timeline_id=timeline_id,
+                    viewer=viewer,
+                    catalog=catalog,
                 )
                 if _hybrid_entries:
                     return _hybrid_entries
@@ -258,7 +366,7 @@ def search_lorebook_entries(
             break
         if q_vec:
             try:
-                top = session.exec(
+                top_stmt = (
                     select(LorebookEntry)
                     .where(
                         LorebookEntry.lorebook_id == lb_id,
@@ -281,7 +389,10 @@ def search_lorebook_entries(
                     )
                     .order_by(LorebookEntry.embedding.cosine_distance(q_vec))
                     .limit(limit)
-                ).all()
+                )
+                if catalog_entry_ids is not None:
+                    top_stmt = top_stmt.where(LorebookEntry.id.in_(catalog_entry_ids))
+                top = session.exec(top_stmt).all()
                 if top:
                     for e in top:
                         if e.id not in seen and len(results) < limit:
@@ -303,7 +414,16 @@ def search_lorebook_entries(
                     #
                     # Same bounded helper the keyword path uses, so the budget
                     # is still `limit` across the whole call.
-                    _append_keyless(session, lb_id, seen, results, limit, len(results), timeline_id=timeline_id)
+                    _append_keyless(
+                        session,
+                        lb_id,
+                        seen,
+                        results,
+                        limit,
+                        len(results),
+                        timeline_id=timeline_id,
+                        catalog_entry_ids=catalog_entry_ids,
+                    )
                     continue
                 # `top` is empty but we had a query vector, so embeddings EXIST
                 # for this lorebook and none of them is within
@@ -320,9 +440,7 @@ def search_lorebook_entries(
                 # since a pgvector error also means no vector.
                 continue
             except Exception as exc:  # pragma: no cover - pgvector edge cases
-                logger.warning(
-                    "lorebook_semantic_fallback", lorebook_id=lb_id, error=str(exc)
-                )
+                logger.warning("lorebook_semantic_fallback", lorebook_id=lb_id, error=str(exc))
 
         # Keyword-fallback path. Cap the rows pulled out of Postgres instead of
         # materialising every entry in the lorebook and slicing in Python: this
@@ -330,21 +448,31 @@ def search_lorebook_entries(
         # The cap is what the Python scan_cap would have applied anyway, so the
         # result set is unchanged while the transfer is bounded.
         scan_cap = max(limit, 50)
-        entries = list(
-            session.exec(
-                select(LorebookEntry)
-                .where(LorebookEntry.lorebook_id == lb_id, _lb_vis)
-                .order_by(LorebookEntry.created_at.desc())
-                .limit(scan_cap)
-            ).all()
+        entries_stmt = (
+            select(LorebookEntry)
+            .where(LorebookEntry.lorebook_id == lb_id, _lb_vis)
+            .order_by(LorebookEntry.created_at.desc())
+            .limit(scan_cap)
         )
+        if catalog_entry_ids is not None:
+            entries_stmt = entries_stmt.where(LorebookEntry.id.in_(catalog_entry_ids))
+        entries = list(session.exec(entries_stmt).all())
         if not entries:
             continue
 
         if not query:
             # Blank query: only return always-on core world rules, never dump
             # random keyed trivia into an empty scene.
-            _append_keyless(session, lb_id, seen, results, limit, len(results), timeline_id=timeline_id)
+            _append_keyless(
+                session,
+                lb_id,
+                seen,
+                results,
+                limit,
+                len(results),
+                timeline_id=timeline_id,
+                catalog_entry_ids=catalog_entry_ids,
+            )
             continue
 
         matched: list[LorebookEntry] = []
@@ -361,7 +489,16 @@ def search_lorebook_entries(
         # newest entries into the prompt (that caused unrelated hobbies/lore
         # like "loves chess" to be injected during unrelated scenes).
         results.extend(matched)
-        _append_keyless(session, lb_id, seen, results, limit, len(results), timeline_id=timeline_id)
+        _append_keyless(
+            session,
+            lb_id,
+            seen,
+            results,
+            limit,
+            len(results),
+            timeline_id=timeline_id,
+            catalog_entry_ids=catalog_entry_ids,
+        )
 
     # The probability gate, applied ONCE, here.
     #
@@ -492,6 +629,7 @@ def _append_keyless(
     already: int,
     *,
     timeline_id: str | None = None,
+    catalog_entry_ids: set[str] | None = None,
 ) -> None:
     """Append keyless ("always on") entries oldest-first, skipping `seen`.
 
@@ -516,7 +654,7 @@ def _append_keyless(
     the predicate but is not actually keyless is skipped rather than injected.
     """
     remaining = max(0, limit - already)
-    if remaining <= 0:
+    if remaining <= 0 or catalog_entry_ids is not None and not catalog_entry_ids:
         return
     try:
         from sqlalchemy import or_
@@ -524,7 +662,7 @@ def _append_keyless(
         from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
 
         _kl_ceilings = timeline_ancestry_ceilings(session, timeline_id) if timeline_id else None
-        keyless = session.exec(
+        keyless_stmt = (
             select(LorebookEntry)
             .where(
                 LorebookEntry.lorebook_id == lorebook_id,
@@ -533,7 +671,10 @@ def _append_keyless(
             )
             .order_by(LorebookEntry.created_at.asc())
             .limit(remaining)
-        ).all()
+        )
+        if catalog_entry_ids is not None:
+            keyless_stmt = keyless_stmt.where(LorebookEntry.id.in_(catalog_entry_ids))
+        keyless = session.exec(keyless_stmt).all()
     except Exception as exc:  # pragma: no cover - dialect differences
         logger.debug("keyless_entry_query_skipped", lorebook_id=lorebook_id, error=str(exc))
         return
@@ -579,10 +720,7 @@ def backfill_lorebook_embeddings(
     batch_size = max(1, batch_size)
 
     stmt = (
-        select(LorebookEntry)
-        .where(LorebookEntry.embedding.is_(None))
-        .order_by(LorebookEntry.created_at)
-        .limit(limit)
+        select(LorebookEntry).where(LorebookEntry.embedding.is_(None)).order_by(LorebookEntry.created_at).limit(limit)
     )
     if lorebook_id is not None:
         stmt = stmt.where(LorebookEntry.lorebook_id == lorebook_id)
@@ -593,11 +731,8 @@ def backfill_lorebook_embeddings(
     emb_svc = get_embedding_service()
     updated = 0
     for start in range(0, len(entries), batch_size):
-        chunk = entries[start:start + batch_size]
-        texts = [
-            f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()
-            for entry in chunk
-        ]
+        chunk = entries[start : start + batch_size]
+        texts = [f"{' '.join(entry.keys or [])} {entry.content or ''}".strip() for entry in chunk]
         # Counted per batch and added to `updated` only once the commit lands.
         # The counter used to be incremented before the write, so a batch whose
         # commit failed still counted — the route answered `reindexed: N` for
@@ -609,9 +744,7 @@ def backfill_lorebook_embeddings(
             if candidates is not None and len(candidates) == len(chunk):
                 vectors = candidates
         except Exception as exc:
-            logger.warning(
-                "lorebook_reindex_batch_failed", batch_size=len(chunk), error=str(exc)
-            )
+            logger.warning("lorebook_reindex_batch_failed", batch_size=len(chunk), error=str(exc))
             vectors = None
 
         if vectors is None:
@@ -624,9 +757,7 @@ def backfill_lorebook_embeddings(
                     session.add(entry)
                     batch_updated += 1
                 except Exception as exc:
-                    logger.warning(
-                        "lorebook_entry_embedding_failed", entry_id=entry.id, error=str(exc)
-                    )
+                    logger.warning("lorebook_entry_embedding_failed", entry_id=entry.id, error=str(exc))
         else:
             for entry, vector in zip(chunk, vectors, strict=True):
                 entry.embedding = vector
@@ -637,9 +768,7 @@ def backfill_lorebook_embeddings(
             session.commit()
         except Exception as exc:
             session.rollback()
-            logger.warning(
-                "lorebook_reindex_commit_failed", batch_size=len(chunk), error=str(exc)
-            )
+            logger.warning("lorebook_reindex_commit_failed", batch_size=len(chunk), error=str(exc))
             continue
         updated += batch_updated
 

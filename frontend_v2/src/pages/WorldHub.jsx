@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
     ArrowLeft,
@@ -27,6 +27,7 @@ import {
     useWorldTimelines,
     useWorldCrossovers,
 } from '../hooks/useWorlds';
+import { useScene } from '../hooks/useTimeline';
 import { useUpdateCharacter } from '../hooks/useCharacters';
 import { getAvatarUrl } from '../hooks/useWorldVault';
 import { useQueryClient } from '@tanstack/react-query';
@@ -34,13 +35,17 @@ import { notifyVaultChanged } from '../hooks/useWorldVaultResource';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
 import { resolveCalendar, tickOfPhase } from '../utils/worldClock';
+import { ownerPath } from '../utils/chronicleRoute';
 import { resolveWorldMood } from '../utils/worldMood';
 import { useWorldAmbientTint } from '../utils/worldAmbient';
 import { QueryErrorState } from '../components/common/QueryState';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
 import WorldTimelineGraph from '../components/world/WorldTimelineGraph';
+import WorldPlaySurface from '../components/world/WorldPlaySurface';
 import WorldArtStudioModal from '../components/world/WorldArtStudioModal';
+import EnrichWorldModal from '../components/world/EnrichWorldModal';
+import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
 import WorldEntityDrawer from '../components/world/WorldEntityDrawer';
 import WorldAtlasPanel from '../components/world/WorldAtlasPanel';
 import WorldGalleryPanel, { WorldArtLightbox } from '../components/world/WorldGalleryPanel';
@@ -64,11 +69,17 @@ export default function WorldHub() {
     const { worldId } = useParams();
     const navigate = useNavigate();
     const location = useLocation();
-    const initialTab = TABS.some((t) => t.id === location.state?.tab) ? location.state.tab : 'overview';
-    const [activeTab, setActiveTab] = useState(initialTab);
-    const [viewTimelineId, setViewTimelineId] = useState('latest');
+    const routeParams = new URLSearchParams(location.search);
+    const routeTimelineId = routeParams.get('timeline');
+    const viewTimelineId = routeTimelineId || 'latest';
+    const enrichCharacterId = routeParams.get('enrich');
+    const legacyStudioTab = TABS.some((t) => t.id === location.state?.tab) ? location.state.tab : null;
+    const isStudio = routeParams.get('view') === 'studio' || Boolean(legacyStudioTab || enrichCharacterId);
+    const [activeTab, setActiveTab] = useState(legacyStudioTab || 'overview');
     const [enterMode, setEnterMode] = useState(null); // null | 'chat' | 'story'
-    const [showWorldStudio, setShowWorldStudio] = useState(false);
+    const [showEnrichModal, setShowEnrichModal] = useState(false);
+    const [sceneDrawerTab, setSceneDrawerTab] = useState(null);
+    const [showOtherLives, setShowOtherLives] = useState(false);
     const [failedAvatars, setFailedAvatars] = useState({});
     const [togglingLens, setTogglingLens] = useState(null);
     const [showArtStudio, setShowArtStudio] = useState(false);
@@ -120,35 +131,151 @@ export default function WorldHub() {
     };
 
     const queryClient = useQueryClient();
-    const { data: dashboard, isLoading, isError, error, refetch } = useWorldDashboard(worldId, viewTimelineId);
-    const activeView = dashboard?.active_view || { mode: 'canon' };
-    const availableTimelines = dashboard?.available_timelines || [];
-    const worldFlags = dashboard?.world_flags || [];
-    const world = dashboard?.world || null;
+    const {
+        data: selectedDashboard,
+        isLoading: selectedLoading,
+        isError: selectedError,
+        error: selectedErrorDetail,
+        refetch: refetchSelected,
+    } = useWorldDashboard(worldId, viewTimelineId);
+    const { data: resumeDashboard } = useWorldDashboard(worldId, routeTimelineId ? 'latest' : viewTimelineId);
+    const isEnrichModalOpen = Boolean(enrichCharacterId || showEnrichModal);
+    const needsCanonCatalog = isStudio || isEnrichModalOpen;
+    const {
+        data: canonCatalog,
+        isLoading: canonLoading,
+        isError: canonError,
+        error: canonErrorDetail,
+        refetch: refetchCanon,
+    } = useWorldDashboard(needsCanonCatalog ? worldId : null, 'canon');
+    const dashboard = isStudio && canonCatalog ? canonCatalog : selectedDashboard;
+    const isLoading = selectedLoading || (needsCanonCatalog && canonLoading);
+    const isError = selectedError || (needsCanonCatalog && canonError);
+    const error = needsCanonCatalog && canonError ? canonErrorDetail : selectedErrorDetail;
+    const refetch = () => {
+        refetchSelected();
+        if (needsCanonCatalog) refetchCanon();
+    };
+    const activeView = selectedDashboard?.active_view || { mode: 'canon' };
+    const availableTimelines = Array.isArray(selectedDashboard?.available_timelines) ? selectedDashboard.available_timelines : [];
+    const worldFlags = selectedDashboard?.world_flags || [];
+    const world = dashboard?.world || resumeDashboard?.world || selectedDashboard?.world || null;
+    const lastPlayedTimelineId = resumeDashboard?.active_view?.timeline_id
+        || resumeDashboard?.resume?.timeline_id
+        || world?.resume?.timeline_id
+        || null;
+    const selectedRunTimelineId = routeTimelineId && !['latest', 'canon'].includes(routeTimelineId)
+        ? routeTimelineId
+        : null;
+    const selectedRunExists = Boolean(selectedRunTimelineId && (
+        activeView?.timeline_id === selectedRunTimelineId
+        || availableTimelines.some((timeline) => timeline.id === selectedRunTimelineId)
+    ));
+    const selectedRunMissing = Boolean(selectedRunTimelineId && !isLoading && (isError || !selectedRunExists));
+    const viewingAnotherPath = Boolean(selectedRunTimelineId && selectedRunTimelineId !== lastPlayedTimelineId);
+    const sceneTimelineId = !isStudio && activeView.mode === 'timeline'
+        ? (activeView.timeline_id || selectedRunTimelineId)
+        : null;
+    const sceneQuery = useScene(sceneTimelineId, 'play');
+    const scene = sceneQuery.data;
     const ambientCover = world?.resolved_cover_image_path || world?.cover_image_path || null;
     useWorldAmbientTint(ambientCover ? assetUrl(ambientCover) : null, world?.name || '');
     const cal = useMemo(() => resolveCalendar(world), [world]);
     const activeTimelineTick = useMemo(() => {
+        if (!isStudio) return null;
         const clk = activeView?.world_clock || activeView?.clock;
         if (!clk) return null;
         if (clk.phase) return tickOfPhase(cal, clk.phase);
         if (typeof clk.tick === 'number' && Number.isFinite(clk.tick)) return clk.tick;
         return null;
-    }, [activeView?.world_clock, activeView?.clock, cal]);
-    const effectiveTick = scrubTick != null
+    }, [isStudio, activeView?.world_clock, activeView?.clock, cal]);
+    const effectiveTick = isStudio && scrubTick != null
         ? scrubTick
         : (activeTimelineTick != null ? activeTimelineTick : (cal.phases?.[0]?.start_tick ?? 480));
 
     const { data: presence } = useWorldPresence(
-        worldId,
+        isStudio ? worldId : null,
         effectiveTick,
-        activeView?.timeline_id || null,
+        null,
     );
-    const { data: timelinesData } = useWorldTimelines(worldId);
-    const { data: crossovers = [] } = useWorldCrossovers(worldId);
+    const { data: timelinesData } = useWorldTimelines(isStudio ? worldId : null);
+    const { data: crossovers = [] } = useWorldCrossovers(isStudio ? worldId : null);
     const updateCharacter = useUpdateCharacter();
 
     const locations = useMemo(() => dashboard?.locations || [], [dashboard?.locations]);
+    useEffect(() => {
+        if (legacyStudioTab) setActiveTab(legacyStudioTab);
+    }, [legacyStudioTab]);
+
+    const updateHubRoute = (changes, options = {}) => {
+        const params = new URLSearchParams(location.search);
+        for (const key of ['view', 'timeline', 'enrich']) {
+            if (!Object.prototype.hasOwnProperty.call(changes, key)) continue;
+            const value = changes[key];
+            if (value) params.set(key, value);
+            else params.delete(key);
+        }
+        const search = params.toString();
+        const nextState = Object.prototype.hasOwnProperty.call(options, 'state') ? options.state : location.state;
+        navigate(
+            { pathname: location.pathname, search: search ? `?${search}` : '' },
+            { replace: Boolean(options.replace), state: nextState },
+        );
+    };
+
+    const clearLegacyTab = () => {
+        if (!location.state || typeof location.state !== 'object') return null;
+        const nextState = { ...location.state };
+        delete nextState.tab;
+        return Object.keys(nextState).length ? nextState : null;
+    };
+
+    const showStudio = () => {
+        setActiveTab(legacyStudioTab || 'overview');
+        setSceneDrawerTab(null);
+        setShowOtherLives(false);
+        updateHubRoute({ view: 'studio' }, { state: clearLegacyTab() });
+    };
+
+    const showPlay = () => {
+        setActiveEditor(null);
+        setActiveTab('overview');
+        setShowEnrichModal(false);
+        setSceneDrawerTab(null);
+        setShowOtherLives(false);
+        setShowArtStudio(false);
+        setShowRerollConfirm(false);
+        setFillArtPreview(null);
+        updateHubRoute({ view: null, enrich: null }, { state: clearLegacyTab() });
+    };
+
+    const selectTimeline = (timelineId) => {
+        setSceneDrawerTab(null);
+        setShowOtherLives(false);
+        updateHubRoute({ timeline: timelineId === 'latest' ? null : timelineId });
+    };
+
+    const returnToLastPlayed = () => {
+        setShowOtherLives(false);
+        updateHubRoute({ timeline: null });
+    };
+
+    const openEnrichModal = () => {
+        setShowEnrichModal(true);
+        updateHubRoute({ view: 'studio' }, { state: clearLegacyTab() });
+    };
+
+    const closeEnrichModal = () => {
+        setShowEnrichModal(false);
+        if (enrichCharacterId) updateHubRoute({ enrich: null }, { replace: true });
+    };
+
+    const handleEnrichApplied = () => {
+        notifyVaultChanged(queryClient);
+        refetch();
+        closeEnrichModal();
+    };
+
     const locationEdges = dashboard?.location_edges || [];
     const characterEdges = dashboard?.character_edges || [];
     const characters = dashboard?.characters || [];
@@ -309,6 +436,25 @@ export default function WorldHub() {
         );
     }
 
+    if (selectedRunMissing) {
+        return (
+            <div className="mx-auto max-w-3xl space-y-4 p-5 sm:p-8">
+                <section className="rounded-2xl border border-amber-400/30 bg-amber-950/20 p-5 sm:p-7">
+                    <h1 className="font-display text-xl font-semibold text-amber-100">This path is unavailable</h1>
+                    <p className="mt-2 text-sm text-amber-100/70">The selected life could not be loaded. Your last-played life has not changed.</p>
+                    {isError && <QueryErrorState noun="selected world path" error={error} onRetry={refetch} className="mt-4" />}
+                    <button
+                        type="button"
+                        onClick={returnToLastPlayed}
+                        className="mt-4 inline-flex min-h-11 items-center justify-center rounded-xl bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
+                    >
+                        Return to last played
+                    </button>
+                </section>
+            </div>
+        );
+    }
+
     if (isError || !world) {
         return (
             <div className="p-8 max-w-4xl mx-auto">
@@ -317,6 +463,7 @@ export default function WorldHub() {
         );
     }
 
+    const continuePath = ownerPath(activeView);
     const coverSrc = (dashboard?.resolved_cover_image_path || world.cover_image_path)
         ? assetUrl(dashboard?.resolved_cover_image_path || world.cover_image_path)
         : null;
@@ -347,17 +494,18 @@ export default function WorldHub() {
                             <ArrowLeft size={14} /> <span className="hidden sm:inline">All Worlds</span>
                         </button>
                         <div className="flex items-center gap-2 flex-wrap justify-end">
-                            {activeView?.chat_id && (
+                            {!viewingAnotherPath && continuePath && (
                                 <button
                                     type="button"
-                                    onClick={() => navigate(`/chat/${activeView.chat_id}`)}
+                                    onClick={() => navigate(continuePath)}
                                     style={{
                                         backgroundColor: 'var(--world-accent)',
                                         boxShadow: '0 0 22px var(--world-accent-soft)',
                                     }}
-                                    className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl hover:brightness-110 text-slate-950 text-xs font-bold transition-all"
+                                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold text-slate-950 transition-all hover:brightness-110 sm:px-4"
                                 >
-                                    <MessageSquare size={13} /> Continue Living
+                                    {activeView?.story_id ? <BookOpen size={13} /> : <MessageSquare size={13} />}
+                                    Continue
                                 </button>
                             )}
                             <button
@@ -365,26 +513,25 @@ export default function WorldHub() {
                                 onClick={() => setEnterMode('chat')}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/65 hover:bg-gray-900/80 backdrop-blur border border-white/20 text-white text-xs font-semibold transition-colors"
                             >
-                                <Plus size={13} /> New Run
+                                <Plus size={13} /> New life
                             </button>
+                            {isStudio && (
+                                <button
+                                    type="button"
+                                    onClick={handleOpenFillMissingArt}
+                                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-white/15 bg-gray-950/75 px-3 py-1.5 text-xs font-semibold text-gray-200 backdrop-blur transition-colors hover:border-purple-400/40 hover:bg-purple-500/20 hover:text-purple-100"
+                                    title="Preview and queue missing cover, location, and portrait art"
+                                >
+                                    <ImageIcon size={13} /> <span className="hidden sm:inline">Fill Missing Art</span>
+                                </button>
+                            )}
                             <button
                                 type="button"
-                                onClick={handleOpenFillMissingArt}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/75 hover:bg-purple-500/20 backdrop-blur border border-white/15 hover:border-purple-400/40 text-xs font-semibold text-gray-200 hover:text-purple-100 transition-colors"
-                                title="Preview and queue missing cover, location, and portrait art"
+                                onClick={isStudio ? showPlay : showStudio}
+                                aria-label={isStudio ? 'Return to Play' : 'Open Studio'}
+                                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-white/15 bg-gray-950/75 px-3 py-1.5 text-xs font-semibold text-gray-200 backdrop-blur transition-colors hover:border-cyan-400/40 hover:text-white"
                             >
-                                <ImageIcon size={13} /> <span className="hidden sm:inline">Fill Missing Art</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setShowWorldStudio((v) => !v)}
-                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl backdrop-blur border text-xs font-semibold transition-colors ${
-                                    showWorldStudio
-                                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100'
-                                        : 'bg-gray-950/75 border-white/15 text-gray-200 hover:text-white hover:border-cyan-400/40'
-                                }`}
-                            >
-                                <Sparkles size={13} /> <span className="hidden sm:inline">World Studio</span>
+                                <Sparkles size={13} /> <span className="hidden sm:inline">{isStudio ? 'Play' : 'Studio'}</span>
                             </button>
                         </div>
                     </div>
@@ -396,13 +543,17 @@ export default function WorldHub() {
                                 {cal.era_name ? `${cal.era_name} · ` : ''}
                                 {cal.hours_per_day}h days · {cal.phases.length} phases
                             </span>
-                            <span className="text-white/25">•</span>
-                            <span>
-                                {mainCast.length} {mainCast.length === 1 ? 'character' : 'characters'}
-                                {roleFixtures.length > 0 ? ` · ${roleFixtures.length} ${roleFixtures.length === 1 ? 'local' : 'locals'}` : ''}
-                                {worldInterfaces.length > 0 ? ` · ${worldInterfaces.length} ${worldInterfaces.length === 1 ? 'system' : 'systems'}` : ''}
-                                {' · '}{locations.length} {locations.length === 1 ? 'location' : 'locations'} · {(timelinesData?.timelines || []).length} {(timelinesData?.timelines || []).length === 1 ? 'run' : 'runs'}
-                            </span>
+                            {isStudio && (
+                                <>
+                                    <span className="text-white/25">•</span>
+                                    <span>
+                                        {mainCast.length} {mainCast.length === 1 ? 'character' : 'characters'}
+                                        {roleFixtures.length > 0 ? ` · ${roleFixtures.length} ${roleFixtures.length === 1 ? 'local' : 'locals'}` : ''}
+                                        {worldInterfaces.length > 0 ? ` · ${worldInterfaces.length} ${worldInterfaces.length === 1 ? 'system' : 'systems'}` : ''}
+                                        {' · '}{locations.length} {locations.length === 1 ? 'location' : 'locations'} · {(timelinesData?.timelines || []).length} {(timelinesData?.timelines || []).length === 1 ? 'run' : 'runs'}
+                                    </span>
+                                </>
+                            )}
                         </div>
                         <h1 className="font-display text-2xl md:text-3xl font-semibold text-white drop-shadow">{world.name}</h1>
                         {world.description && (
@@ -410,7 +561,7 @@ export default function WorldHub() {
                                 <MacroText text={world.description} ctx={buildMacroCtx({})} />
                             </p>
                         )}
-                        {/* Active Play Style Toggle Pills */}
+                        {isStudio && (
                         <div className="flex items-center gap-1.5 flex-wrap pt-1">
                             <span className="text-2xs uppercase tracking-wider text-gray-400 mr-1">Play Style:</span>
                             {[
@@ -456,13 +607,14 @@ export default function WorldHub() {
                                 </button>
                             )}
                         </div>
+                        )}
                     </div>
                 </div>
             </div>
 
-            {/* Collapsible World Studio Drawer + Active Timeline Overlay Bar + Tab Navigation */}
+            {isStudio ? (
             <div className="max-w-7xl mx-auto px-6 pt-5 space-y-3">
-                {showWorldStudio && (
+                {isStudio && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/25 bg-gradient-to-r from-gray-900/95 via-indigo-950/50 to-gray-900/95 px-4 py-3">
                         <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
                             <Sparkles size={14} className="text-cyan-400" />
@@ -485,6 +637,13 @@ export default function WorldHub() {
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/35 text-xs font-semibold text-indigo-200 transition-colors"
                             >
                                 <BookOpen size={13} /> Write Chronicle
+                            </button>
+                            <button
+                                type="button"
+                                onClick={openEnrichModal}
+                                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-100 transition-colors hover:bg-cyan-500/25"
+                            >
+                                <Sparkles size={13} /> Enrich world
                             </button>
                             <button
                                 type="button"
@@ -575,7 +734,7 @@ export default function WorldHub() {
                             <select
                                 aria-label="World Hub timeline view"
                                 value={viewTimelineId}
-                                onChange={(e) => setViewTimelineId(e.target.value)}
+                                onChange={(e) => selectTimeline(e.target.value)}
                                 className="rounded-lg bg-gray-950/90 border border-white/15 px-2.5 py-1 text-xs text-gray-200 focus:outline-none focus:border-cyan-400"
                             >
                                 <option value="latest">Latest Active Timeline</option>
@@ -586,29 +745,6 @@ export default function WorldHub() {
                                     </option>
                                 ))}
                             </select>
-                        )}
-                        {activeView.mode === 'timeline' && activeView.chat_id && (
-                            <button
-                                type="button"
-                                onClick={() => navigate(`/chat?chatId=${encodeURIComponent(activeView.chat_id)}`)}
-                                style={{
-                                    backgroundColor: 'var(--world-accent-soft)',
-                                    borderColor: 'var(--world-accent-border)',
-                                    color: 'var(--world-accent)',
-                                }}
-                                className="px-2.5 py-1 rounded-lg hover:brightness-110 border text-xs font-semibold transition-all"
-                            >
-                                Resume Chat
-                            </button>
-                        )}
-                        {activeView.mode === 'timeline' && activeView.story_id && (
-                            <button
-                                type="button"
-                                onClick={() => navigate(`/stories?storyId=${encodeURIComponent(activeView.story_id)}`)}
-                                className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-xs font-semibold text-indigo-200 transition-colors"
-                            >
-                                Resume Story
-                            </button>
                         )}
                     </div>
                 </div>
@@ -661,11 +797,9 @@ export default function WorldHub() {
                                         <button
                                             type="button"
                                             onClick={() => {
-                                                if (activeView?.chat_id) {
-                                                    navigate(`/chat/${activeView.chat_id}`);
-                                                } else {
-                                                    setEnterMode('chat');
-                                                }
+                                                const path = ownerPath(activeView);
+                                                if (path) navigate(path);
+                                                else setEnterMode('chat');
                                             }}
                                             title={activeView?.chat_id ? `Open live run with ${person.name}` : `Start a run in ${world.name}`}
                                             className="flex items-start gap-2.5 text-left cursor-pointer"
@@ -705,8 +839,9 @@ export default function WorldHub() {
                                                             destination_location_id: person.location_id,
                                                             accompany_character_ids: [],
                                                         });
-                                                        toast.success(`Traveled to ${person._loc || person.name}`);
-                                                        navigate(`/chat/${activeView.chat_id}`);
+                                                    toast.success(`Traveled to ${person._loc || person.name}`);
+                                                    const path = ownerPath(activeView);
+                                                    if (path) navigate(path);
                                                     } catch (err) {
                                                         toast.error(err?.message || 'Failed to travel');
                                                     }
@@ -1130,8 +1265,33 @@ export default function WorldHub() {
                     />
                 )}
             </div>
+            ) : (
+                <WorldPlaySurface
+                    world={world}
+                    dashboard={dashboard}
+                    scene={scene}
+                    sceneLoading={sceneQuery.isLoading}
+                    sceneError={sceneQuery.error}
+                    onRetryScene={sceneQuery.refetch}
+                    timelineId={sceneTimelineId}
+                    selectedRunTimelineId={selectedRunTimelineId}
+                    viewingAnotherPath={viewingAnotherPath}
+                    lastPlayedTimelineId={lastPlayedTimelineId}
+                    availableTimelines={availableTimelines}
+                    showOtherLives={showOtherLives}
+                    onToggleOtherLives={() => setShowOtherLives((open) => !open)}
+                    onSelectTimeline={selectTimeline}
+                    onReturnToLastPlayed={returnToLastPlayed}
+                    onPlayThisPath={() => {
+                        const path = ownerPath(activeView);
+                        if (path) navigate(path);
+                    }}
+                    onOpenLedger={(tab) => setSceneDrawerTab(tab)}
+                    onNewLife={() => setEnterMode('chat')}
+                />
+            )}
 
-            <WorldEntityDrawer
+            {isStudio && <WorldEntityDrawer
                 editor={activeEditor}
                 world={world}
                 dashboard={dashboard}
@@ -1142,9 +1302,9 @@ export default function WorldHub() {
                     }
                     refetch();
                 }}
-            />
+            />}
 
-            {showRerollConfirm && (
+            {isStudio && showRerollConfirm && (
                 <div
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
                     role="dialog"
@@ -1205,7 +1365,7 @@ export default function WorldHub() {
                 onClose={() => setEnterMode(null)}
             />
 
-            <WorldArtStudioModal
+            {isStudio && <WorldArtStudioModal
                 isOpen={showArtStudio}
                 onClose={() => {
                     setShowArtStudio(false);
@@ -1215,9 +1375,9 @@ export default function WorldHub() {
                 dashboard={dashboard}
                 initialFocusKey={artStudioFocusKey}
                 onQueued={() => refetch()}
-            />
+            />}
 
-            <WorldArtLightbox
+            {isStudio && <WorldArtLightbox
                 items={lightbox.items}
                 activeIndex={lightbox.index}
                 onChangeIndex={(idx) => setLightbox((prev) => ({ ...prev, index: idx }))}
@@ -1226,9 +1386,9 @@ export default function WorldHub() {
                     setArtStudioFocusKey(focusKey);
                     setShowArtStudio(true);
                 }}
-            />
+            />}
 
-            {fillArtPreview && (
+            {isStudio && fillArtPreview && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
                     <div className="w-full max-w-md rounded-2xl border border-white/15 bg-gray-900 p-5 shadow-2xl space-y-4">
                         <div className="flex items-center gap-2 text-purple-300 font-semibold text-sm">
@@ -1280,6 +1440,31 @@ export default function WorldHub() {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {isEnrichModalOpen && isStudio && (
+                <EnrichWorldModal
+                    worldId={worldId}
+                    characters={canonCatalog?.characters || []}
+                    catalog={canonCatalog}
+                    initialCharacterId={enrichCharacterId || null}
+                    onClose={closeEnrichModal}
+                    onApplied={handleEnrichApplied}
+                />
+            )}
+
+            {sceneDrawerTab && scene && (
+                <WorldLedgerDrawer
+                    scene={scene}
+                    view="play"
+                    initialTab={sceneDrawerTab}
+                    open={true}
+                    onClose={() => setSceneDrawerTab(null)}
+                    onOwnerChange={(result) => {
+                        const path = ownerPath(result);
+                        if (path) navigate(path);
+                    }}
+                />
             )}
         </div>
     );

@@ -68,6 +68,7 @@ function renderChatStreaming(qc, overrides = {}) {
     const setIsGeneratingScene = vi.fn();
     const suggestJobIdRef = { current: null };
     const sceneJobIdRef = { current: null };
+    const options = { ...overrides };
 
     const hook = renderHook(
         () =>
@@ -79,12 +80,24 @@ function renderChatStreaming(qc, overrides = {}) {
                 sceneJobIdRef,
                 setSceneJobId,
                 setIsGeneratingScene,
-                ...overrides,
+                ...options,
             }),
         { wrapper: createWrapper(qc) }
     );
 
-    return { hook, setMessage, setSuggestJobId, setSceneJobId, setIsGeneratingScene, suggestJobIdRef, sceneJobIdRef };
+    return {
+        hook,
+        rerender: (nextOptions) => {
+            Object.assign(options, nextOptions);
+            hook.rerender();
+        },
+        setMessage,
+        setSuggestJobId,
+        setSceneJobId,
+        setIsGeneratingScene,
+        suggestJobIdRef,
+        sceneJobIdRef,
+    };
 }
 
 describe('useChatStreaming', () => {
@@ -226,9 +239,11 @@ describe('useChatStreaming', () => {
         expect(qc.getQueryData(['streaming', 'job-sug'])).toBeUndefined();
     });
 
-    it('clears the stream, invalidates chat queries and toasts image success on completion', async () => {
+    it('clears a completed image stream and invalidates only its owner image readers', async () => {
         const qc = createQueryClient();
         const invalidate = vi.spyOn(qc, 'invalidateQueries');
+        const playMessagesKey = ['world_vault', 'messages', 'chat-1', 100, 0, 'active', '', 'asc', 'play'];
+        qc.setQueryData(playMessagesKey, [{ id: 'message-1' }]);
         setStreamingJob(qc, 'job-img', { text: 'x', chatId: 'chat-1' });
         renderChatStreaming(qc);
 
@@ -247,11 +262,7 @@ describe('useChatStreaming', () => {
 
         expect(qc.getQueryData(['streaming', 'job-img'])).toBeUndefined();
         expect(qc.getQueryData(['streaming', 'active', 'chat-1'])).toEqual([]);
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'messages', 'chat-1'] });
-        // exact: the chat *detail* is what a completed job changes. Prefix
-        // matching also dragged the system-prompt, jobs, images and branches
-        // sub-queries on every job event, and the system-prompt refetch is the
-        // expensive one (character + lorebook + world state assembly).
+        expect(qc.getQueryState(playMessagesKey).isInvalidated).toBe(false);
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'chat-1'], exact: true });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'chat-1', 'images'], exact: true });
         expect(toast.success).toHaveBeenCalledWith('Image generated!', { icon: '🖼️' });
@@ -275,10 +286,13 @@ describe('useChatStreaming', () => {
         expect(qc.getQueryData(['streaming', 'active', 'chat-1'])).toEqual([]);
     });
 
-    it('resolves chatId from the cached stream when the event has no metadata', async () => {
+    it('resolves chatId from the cached stream and invalidates only its Play thread', async () => {
         const qc = createQueryClient();
+        const playKey = ['world_vault', 'messages', 'chat-1', 100, 0, 'active', '', 'asc', 'play'];
+        const directorKey = ['world_vault', 'messages', 'chat-1', 100, 0, 'active', '', 'asc', 'director'];
+        qc.setQueryData(playKey, [{ id: 'play-message' }]);
+        qc.setQueryData(directorKey, [{ id: 'director-message' }]);
         setStreamingJob(qc, 'job-1', { text: 'x', chatId: 'chat-1' });
-        const invalidate = vi.spyOn(qc, 'invalidateQueries');
         renderChatStreaming(qc);
 
         await act(async () => {
@@ -287,7 +301,146 @@ describe('useChatStreaming', () => {
             });
         });
 
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'messages', 'chat-1'] });
+        expect(qc.getQueryState(playKey).isInvalidated).toBe(true);
+        expect(qc.getQueryState(directorKey).isInvalidated).toBe(false);
+    });
+
+    it('hides a running cutaway when returning from Director to Play without hiding visible work', async () => {
+        const qc = createQueryClient();
+        const { rerender, setMessage } = renderChatStreaming(qc, { view: 'director', timelineId: 'timeline-1', worldId: 'world-1' });
+        const origin = { timeline_id: 'timeline-1', branch_id: 'main', play_version: 3 };
+        const playMessagesKey = ['world_vault', 'messages', 'chat-1', 100, 0, 'main', '', 'asc', 'play'];
+        const directorMessagesKey = ['world_vault', 'messages', 'chat-1', 100, 0, 'main', '', 'asc', 'director'];
+        const chatDetailKey = ['world_vault', 'chats', 'chat-1'];
+        const bookKey = ['chronicle-book', 'chat-1'];
+        qc.setQueryData(playMessagesKey, [{ id: 'public' }]);
+        qc.setQueryData(directorMessagesKey, [{ id: 'private' }]);
+        qc.setQueryData(chatDetailKey, { id: 'chat-1' });
+        qc.setQueryData(bookKey, { title: 'Book' });
+
+        await act(async () => {
+            wsMock.emit('job.created', {
+                data: { job: { id: 'visible-job', task_type: 'llm', status: 'pending', metadata_: { chat_id: 'chat-1', workspace: 'chat', play_origin: origin } } },
+            });
+            wsMock.emit('job.created', {
+                data: { job: { id: 'cutaway-job', task_type: 'llm', status: 'pending', metadata_: { chat_id: 'chat-1', workspace: 'chat', is_cutaway: true, visibility: 'offscreen_cutaway', play_origin: origin } } },
+            });
+        });
+        expect(qc.getQueryData(['streaming', 'active', 'chat-1']).map((entry) => entry._jobId).sort()).toEqual(['cutaway-job', 'visible-job']);
+
+        await act(async () => rerender({ view: 'play' }));
+        expect(qc.getQueryData(['streaming', 'active', 'chat-1']).map((entry) => entry._jobId)).toEqual(['visible-job']);
+
+        await act(async () => {
+            wsMock.emit('job.progress', {
+                data: { job: { id: 'visible-job', task_type: 'llm', status: 'connected', text: 'public continuation', metadata_: { chat_id: 'chat-1', workspace: 'chat', play_origin: origin } } },
+            });
+            wsMock.emit('job.progress', {
+                data: { job: { id: 'cutaway-job', task_type: 'llm', status: 'connected', text: 'private passage', metadata_: { chat_id: 'chat-1', workspace: 'chat', is_cutaway: true, visibility: 'offscreen_cutaway', play_origin: origin } } },
+            });
+            await sleep(150);
+        });
+
+        const activeJobs = qc.getQueryData(['streaming', 'active', 'chat-1']);
+        expect(activeJobs.map((entry) => entry._jobId)).toEqual(['visible-job']);
+        expect(activeJobs[0].text).toBe('public continuation');
+        expect(setMessage).not.toHaveBeenCalled();
+
+        await act(async () => {
+            wsMock.emit('job.completed', {
+                data: { job: { id: 'cutaway-job', task_type: 'llm', status: 'completed', metadata_: { chat_id: 'chat-1', workspace: 'chat', is_cutaway: true, visibility: 'offscreen_cutaway', play_origin: origin } } },
+            });
+        });
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(toast).not.toHaveBeenCalled();
+        expect(qc.getQueryState(playMessagesKey).isInvalidated).toBe(false);
+        expect(qc.getQueryState(directorMessagesKey).isInvalidated).toBe(true);
+        expect(qc.getQueryState(chatDetailKey).isInvalidated).toBe(false);
+        expect(qc.getQueryState(bookKey).isInvalidated).toBe(true);
+    });
+
+    it('skips superseded, author-only, needs-review, unrelated and rerouted jobs in Play', async () => {
+        const qc = createQueryClient();
+        renderChatStreaming(qc, { view: 'play', timelineId: 'timeline-1', worldId: 'world-1' });
+        const jobs = [
+            { id: 'superseded', metadata_: { chat_id: 'chat-1', world_disposition: 'superseded' } },
+            { id: 'book-only', metadata_: { chat_id: 'chat-1', book_only: true } },
+            { id: 'needs-review', metadata_: { chat_id: 'chat-1', needs_review: true } },
+            { id: 'author-only', metadata_: { chat_id: 'chat-1', author_only: true } },
+            { id: 'background', metadata_: { chat_id: 'chat-1', background: true, source: 'memory_extraction' } },
+            { id: 'rerouted', metadata_: { chat_id: 'chat-1', play_origin: { timeline_id: 'timeline-other' } } },
+            { id: 'wrong-world', metadata_: { chat_id: 'chat-1', world_id: 'world-other', play_origin: { timeline_id: 'timeline-1' } } },
+            { id: 'unrelated', metadata_: { chat_id: 'chat-other' } },
+        ];
+
+        await act(async () => {
+            for (const { id, metadata_ } of jobs) {
+                wsMock.emit('job.progress', {
+                    data: { job: { id, task_type: 'llm', status: 'connected', text: 'must stay hidden', metadata_ } },
+                });
+            }
+            await sleep(150);
+        });
+
+        expect(qc.getQueryData(['streaming', 'active', 'chat-1'])).toBeUndefined();
+        expect(jobs.every(({ id }) => qc.getQueryData(['streaming', id]) === undefined)).toBe(true);
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('refreshes the active life readers when Statekeeper completes', async () => {
+        const qc = createQueryClient();
+        const chatTimeline = ['world_vault', 'chats', 'chat-1', 'timeline'];
+        const playScene = ['world_vault', 'worlds', 'scene', 'timeline-1', 'play', null];
+        const directorScene = ['world_vault', 'worlds', 'scene', 'timeline-1', 'director', null];
+        const otherScene = ['world_vault', 'worlds', 'scene', 'timeline-2', 'play', null];
+        const worldList = ['world_vault', 'worlds'];
+        const dashboard = ['world_vault', 'worlds', 'world-1', 'dashboard', 'timeline-1'];
+        const otherDashboard = ['world_vault', 'worlds', 'world-1', 'dashboard', 'timeline-2'];
+        const presence = ['world_vault', 'worlds', 'world-1', 'presence', 'timeline-1', 30];
+        const playRecap = ['chronicle-recap', 'chat-1', 'play'];
+        const directorRecap = ['chronicle-recap', 'chat-1', 'director'];
+        const book = ['chronicle-book', 'chat-1'];
+        for (const key of [chatTimeline, playScene, directorScene, otherScene, worldList, dashboard, otherDashboard, presence, playRecap, directorRecap, book]) {
+            qc.setQueryData(key, {});
+        }
+        const messageKey = ['world_vault', 'messages', 'chat-1', 100, 0, 'active', '', 'asc', 'play'];
+        qc.setQueryData(messageKey, [{ id: 'visible' }]);
+        renderChatStreaming(qc, { view: 'play', timelineId: 'timeline-1', worldId: 'world-1' });
+
+        await act(async () => {
+            wsMock.emit('job.completed', {
+                data: {
+                    job: {
+                        id: 'statekeeper-1',
+                        task_type: 'llm',
+                        status: 'completed',
+                        metadata_: {
+                            chat_id: 'chat-1',
+                            world_id: 'world-1',
+                            background: true,
+                            source: 'state_updater',
+                            type: 'state_updater',
+                            play_origin: { timeline_id: 'timeline-1', branch_id: 'main', play_version: 4 },
+                        },
+                    },
+                },
+            });
+        });
+
+        expect(qc.getQueryState(chatTimeline).isInvalidated).toBe(true);
+        expect(qc.getQueryState(playScene).isInvalidated).toBe(true);
+        expect(qc.getQueryState(directorScene).isInvalidated).toBe(false);
+        expect(qc.getQueryState(otherScene).isInvalidated).toBe(false);
+        expect(qc.getQueryState(worldList).isInvalidated).toBe(true);
+        expect(qc.getQueryState(dashboard).isInvalidated).toBe(true);
+        expect(qc.getQueryState(otherDashboard).isInvalidated).toBe(false);
+        expect(qc.getQueryState(presence).isInvalidated).toBe(true);
+        expect(qc.getQueryState(playRecap).isInvalidated).toBe(true);
+        expect(qc.getQueryState(directorRecap).isInvalidated).toBe(false);
+        expect(qc.getQueryState(book).isInvalidated).toBe(true);
+        expect(qc.getQueryState(messageKey).isInvalidated).toBe(false);
     });
 
     it('finishes suggestion jobs with the output text and resets the suggestion id', async () => {

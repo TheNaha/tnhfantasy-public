@@ -68,23 +68,19 @@ the LLM/vision enrichment tiers remain World Architect's analyze/commit
 flow. A long, world-shaped description (a "world bible" packed into the
 character slot) is flagged in the import report (`looks_like_world`) with
 a World Architect callout — the import still succeeds as a character.
-World Architect's analyze pass additionally splits personality/scenario text
-packed into the description (`personality to most: …`, `traits:`/`temperament:`/
-`demeanour:` lines, `[Scenario: …]`) back into the dedicated fields (only where
-the field is empty; the description itself is kept whole), then fills any
-still-sparse field — personality (non-world cards, <120 chars), scenario
-(<120), world description (<300), location rows (description <180 chars **or**
-atmosphere <40, at most 6 rows; the pass returns `DESCRIPTION:`/`ATMOSPHERE:`
-lines), lorebook entries (when the card carries no embedded book; synthesized
-entries keep `category`/`tags`/`secondary_keys` through commit), example
-dialogue (when empty) — with one dedicated LLM call per field, budgeted from
-`effective_limits.max_output_tokens` clamped to a per-field floor/cap (2000
-fallback). Prose passes retry once at temperature 0.7 on an empty/thin reply
-(break at ≥120 chars); the blueprint JSON itself retries once with a
-compact-output reminder before degrading to heuristics. Failures keep the
-heuristic/empty value and never fail the import. Authored card text
-(description, system prompt, first message) is never rewritten; enrichment
-only fills gaps.
+World Architect preserves the source card for inspection. It can split
+packed descriptions into missing fields and suggest a playable setting,
+people, places, plans and objects. The embedded book keeps its triggers,
+activation rules and disabled entries. Generated keyed lore goes in a
+separate book. Each greeting can describe a different starting situation:
+choosing the roommate greeting doesn't make a first meeting from another
+greeting part of that life. Review the persona, exact time, place, present
+cast and possessions for **each** selected opening. **Start here** sets the
+primary; **Create & play** opens only that one. Macros resolve at launch.
+
+To expand a card already in a world, use **Studio → Enrich world**. Preview
+changes first. Applying them doesn't rewrite existing play. A particular
+Chronicle can adopt the additions in **Director → Introduce here**.
 
 **Cannot carry:** the expression image set, the voice model binding, world
 membership in an *existing* world and its locations, the vault's lorebook

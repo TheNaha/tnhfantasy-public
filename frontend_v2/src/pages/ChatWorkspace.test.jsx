@@ -224,9 +224,8 @@ describe('ChatWorkspace page', () => {
     it('shows empty messages area when no chat selected', () => {
         mockActiveChatId.mockReturnValue(null);
         renderWithProviders(<ChatWorkspace />);
-        expect(screen.getByText(/Select a chat or create a new one to begin your roleplay/)).toBeInTheDocument();
-        // The sidebar has its own "New chat" button, so this matches >1.
-        expect(screen.getAllByRole('button', { name: /New chat/i }).length).toBeGreaterThan(0);
+        expect(screen.getByText('Welcome to Chronicles')).toBeInTheDocument();
+        expect(screen.getByText('New Chronicle', { selector: 'button' })).toBeInTheDocument();
         // HEAD relabelled the secondary action when the Scenarios page was
         // deleted and its surface consolidated into /worlds (audit P2).
         expect(screen.getByRole('button', { name: /Browse worlds/i })).toBeInTheDocument();
@@ -241,12 +240,7 @@ describe('ChatWorkspace page', () => {
     it('New chat button in the empty state opens the new-chat modal', async () => {
         mockActiveChatId.mockReturnValue(null);
         renderWithProviders(<ChatWorkspace />);
-        // The sidebar's icon-only button also matches /New chat/i; the
-        // EmptyState primary button is the one carrying visible label text.
-        const newChatButtons = screen.getAllByRole('button', { name: /New chat/i });
-        const emptyStateButton = newChatButtons.find((b) => b.textContent.includes('New chat'));
-        expect(emptyStateButton).toBeTruthy();
-        fireEvent.click(emptyStateButton);
+        fireEvent.click(screen.getByText('New Chronicle', { selector: 'button' }));
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
         // The old NewChatModal wizard ("Create New Chat") was replaced by
         // EnterWorldModal in the overhaul — assert the new surface.

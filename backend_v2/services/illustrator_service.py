@@ -65,46 +65,111 @@ def _illustration_context(
     character: Character | None,
     *,
     recent_messages: list[Message] | None = None,
+    viewer: str = "persona",
+    catalog: dict | None = None,
+    state_snapshot: dict | None = None,
+    public_cast: list[dict[str, Any]] | None = None,
+    speaker_names: dict[str, str] | None = None,
+    cutaway_character_ids: list[str] | None = None,
+    cutaway_location_id: str | None = None,
 ) -> str:
-    """The scene facts the illustrator agent turns into a ComfyUI prompt."""
-    snap = chat.state_snapshot if isinstance(chat.state_snapshot, dict) else {}
+    from services.context_builder import _context_snapshot, _visible_prompt_messages
+
+    catalog = catalog if isinstance(catalog, dict) else {}
+    snapshot = (
+        state_snapshot
+        if isinstance(state_snapshot, dict)
+        else _context_snapshot(
+            None,
+            getattr(chat, "state_snapshot", None),
+            viewer=viewer,
+            catalog=catalog,
+            world_id=getattr(chat, "world_id", None),
+            timeline_id=getattr(chat, "timeline_id", None),
+            cutaway_character_ids=cutaway_character_ids,
+            cutaway_location_id=cutaway_location_id,
+        )
+    )
+    recent_messages = _visible_prompt_messages(
+        recent_messages,
+        viewer=viewer,
+        cutaway_character_ids=cutaway_character_ids,
+    )
     lines: list[str] = ["Current scene facts:"]
 
     if character:
-        lines.append(f"- Character: {character.name}")
-        if character.description:
-            description = " ".join(str(character.description).split())
-            lines.append(f"- Appearance / persona: {description[:600]}")
-        if character.visual_tags:
-            lines.append(f"- Visual tags: {', '.join(character.visual_tags[:20])}")
+        lines.append(f"- Character: {getattr(character, 'name', None) or 'Character'}")
+        appearance = getattr(character, "summary", None) or getattr(character, "description", None)
+        if appearance:
+            description = " ".join(str(appearance).split())
+            lines.append(f"- Appearance: {description[:600]}")
+        visual_tags = getattr(character, "visual_tags", None) or []
+        if visual_tags:
+            lines.append(f"- Visual tags: {', '.join(str(tag) for tag in visual_tags[:20])}")
 
-    if snap.get("character_outfit"):
-        lines.append(f"- Outfit: {snap['character_outfit']}")
-    expression = snap.get("character_expression")
+    for row in (public_cast or [])[:8]:
+        if not isinstance(row, dict) or not row.get("name"):
+            continue
+        details = " ".join(str(row.get("summary") or row.get("description") or "").split())
+        if details:
+            lines.append(f"- Present: {row['name']} — {details[:400]}")
+        else:
+            lines.append(f"- Present: {row['name']}")
+        tags = row.get("visual_tags") or []
+        if tags:
+            lines.append(f"  Visual tags: {', '.join(str(tag) for tag in tags[:20])}")
+
+    if snapshot.get("character_outfit"):
+        lines.append(f"- Outfit: {snapshot['character_outfit']}")
+    expression = snapshot.get("character_expression")
     if expression:
         lines.append(f"- Expression: {expression}")
-    if chat.story_location:
-        lines.append(f"- Location: {chat.story_location}")
-    if chat.story_time:
-        lines.append(f"- Time: {chat.story_time}")
-    weather = snap.get("weather")
+    clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+    location = None
+    if cutaway_location_id:
+        location = (catalog.get("locations") or {}).get(cutaway_location_id)
+    if location is not None:
+        location_label = getattr(location, "name", None)
+    elif getattr(chat, "timeline_id", None):
+        location_label = clock.get("location")
+    else:
+        location_label = getattr(chat, "story_location", None)
+    if location_label:
+        lines.append(f"- Location: {location_label}")
+    story_time = clock.get("time_of_day") or getattr(chat, "story_time", None)
+    if story_time:
+        lines.append(f"- Time: {story_time}")
+    weather = snapshot.get("weather")
     if weather:
         lines.append(f"- Weather / atmosphere: {weather}")
 
     scene_lines = []
     for message in recent_messages or []:
-        content = " ".join((message.content or "").split())
+        content = " ".join((getattr(message, "content", None) or "").split())
         if not content:
             continue
-        if message.role.value == "user":
-            speaker = chat.persona_name or "User"
+        role = getattr(getattr(message, "role", None), "value", getattr(message, "role", None))
+        kind = getattr(getattr(message, "kind", None), "value", getattr(message, "kind", None))
+        if role == "user":
+            speaker = "User" if cutaway_character_ids is not None else getattr(chat, "persona_name", None) or "User"
+        elif role == "system" or role == "story" or kind in ("narrator", "prose"):
+            speaker = "Narrator"
         else:
-            speaker = character.name if character else "Character"
+            speaker_id = getattr(message, "character_id", None)
+            speaker = (speaker_names or {}).get(speaker_id) if speaker_id else None
+            if not speaker:
+                speaker = getattr(character, "name", None) if character else "Character"
         scene_lines.append(f"{speaker}: {content[:500]}")
     if scene_lines:
         lines.append("")
         lines.append("Recent scene:")
         lines.extend(scene_lines)
+    if cutaway_character_ids is not None:
+        lines.append("")
+        lines.append(
+            "Meanwhile scene: keep this separate from the persona's location and inventory; use only the listed "
+            "participants' shared knowledge and do not treat this passage as witnessed by the persona."
+        )
 
     lines.append("")
     lines.append("Write the image prompt now. Respond with the prompt text only (comma-separated Danbooru tags).")
@@ -117,6 +182,13 @@ def _scene_graph_context(
     *,
     recent_messages: list[Message] | None = None,
     available_models: dict[str, list[str]] | None = None,
+    viewer: str = "persona",
+    catalog: dict | None = None,
+    state_snapshot: dict | None = None,
+    public_cast: list[dict[str, Any]] | None = None,
+    speaker_names: dict[str, str] | None = None,
+    cutaway_character_ids: list[str] | None = None,
+    cutaway_location_id: str | None = None,
 ) -> str:
     """The scene facts plus the model names, for the scene-graph mode.
 
@@ -125,7 +197,18 @@ def _scene_graph_context(
     model that is not installed fails the job's availability check at
     dispatch — after it was billed.
     """
-    base = _illustration_context(chat, character, recent_messages=recent_messages)
+    base = _illustration_context(
+        chat,
+        character,
+        recent_messages=recent_messages,
+        viewer=viewer,
+        catalog=catalog,
+        state_snapshot=state_snapshot,
+        public_cast=public_cast,
+        speaker_names=speaker_names,
+        cutaway_character_ids=cutaway_character_ids,
+        cutaway_location_id=cutaway_location_id,
+    )
     # The prompt-text instruction at the end of the context is wrong for this
     # mode; the scene-graph instruction replaces it.
     marker = "Write the image prompt now."
@@ -164,23 +247,45 @@ def _load_session_messages(
     chat_id: str,
     limit: int = _RECENT_SCENE_MESSAGES,
     branch_id: Optional[str] = None,
+    *,
+    viewer: str = "persona",
+    cutaway_character_ids: list[str] | None = None,
 ) -> list[Message]:
-    """The newest scene messages of ONE thread, oldest first.
+    """Read the active, bounded, audience-visible history for an illustration."""
+    from services.context_builder import _visible_prompt_messages
 
-    `branch_id` defaults to the original thread, the same rule
-    `MessageRepository.list_by_chat` states: `create_branch` copies messages
-    with their originals' `chat_id`, so an unfiltered read hands the Illustrator
-    every branch's copies and asks it to illustrate a conversation that never
-    happened.
-    """
-    thread = thread_scope(resolve_effective_branch(session, chat_id, branch_id))
-    newest = list(
-        session.exec(
-            select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at.desc()).limit(limit)
-        ).all()
-    )
-    newest.reverse()
-    return newest
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        return []
+    if getattr(chat, "timeline_id", None):
+        from services.chat_utils import history_at_head
+
+        try:
+            rows = history_at_head(
+                session,
+                chat,
+                branch_id=branch_id if branch_id is not None else chat.active_branch_id,
+                viewer=(f"character:{cutaway_character_ids[0]}" if cutaway_character_ids else "persona")
+                if cutaway_character_ids is not None
+                else viewer,
+                limit=limit,
+            )
+        except Exception as exc:
+            logger.warning("illustrator_active_history_failed chat_id=%s error=%s", chat_id, exc)
+            return []
+    else:
+        thread = thread_scope(resolve_effective_branch(session, chat_id, branch_id))
+        newest = list(
+            session.exec(
+                select(Message)
+                .where(Message.chat_id == chat_id, thread)
+                .order_by(Message.created_at.desc())
+                .limit(limit)
+            ).all()
+        )
+        newest.reverse()
+        rows = newest
+    return _visible_prompt_messages(rows, viewer=viewer, cutaway_character_ids=cutaway_character_ids)
 
 
 async def enqueue_scene_illustration_job(
@@ -192,6 +297,9 @@ async def enqueue_scene_illustration_job(
     branch_id: Optional[str] = None,
     source_job_id: Optional[str] = None,
     scene_graph: Optional[bool] = None,
+    viewer: str | None = None,
+    cutaway_character_ids: list[str] | None = None,
+    cutaway_location_id: str | None = None,
 ) -> Optional[str]:
     """Queue the illustrator agent's LLM job, which chains into an image job.
 
@@ -210,11 +318,64 @@ async def enqueue_scene_illustration_job(
     if not chat:
         return None
 
+    from services.owner_moments import resolved_owner
+
+    chat = resolved_owner(session, chat)
     use_scene_graph = bool(chat.scene_graph_enabled) if scene_graph is None else bool(scene_graph)
 
-    character = (
-        session.get(Character, character_id or chat.character_id) if (character_id or chat.character_id) else None
+    from services.context_builder import _context_copy_character, _context_snapshot, chat_context_kwargs
+
+    scope_options = {
+        "viewer": viewer or "persona",
+        "cutaway_character_ids": cutaway_character_ids,
+        "cutaway_location_id": cutaway_location_id,
+    }
+    if character_id is not None and cutaway_character_ids is None:
+        scope_options["active_character_id"] = character_id
+    scope_kwargs = chat_context_kwargs(chat, session=session, **scope_options)
+    viewer = scope_kwargs.get("viewer") or "persona"
+    catalog = scope_kwargs.get("catalog") or {}
+    cutaway_character_ids = scope_kwargs.get("cutaway_character_ids")
+    if cutaway_character_ids is not None and character_id is not None and character_id not in cutaway_character_ids:
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Image subject is not present in the selected scene.", field="action")
+    actor_id = scope_kwargs.get("active_character_id")
+    scoped_characters = scope_kwargs.get("characters") or []
+    character = next((row for row in scoped_characters if getattr(row, "id", None) == actor_id), None)
+    if cutaway_character_ids is not None:
+        focus_id = character_id or (cutaway_character_ids[0] if cutaway_character_ids else None)
+        focus_row = session.get(Character, focus_id) if focus_id else None
+        character = _context_copy_character(focus_row, public=True, strip_opening=True) if focus_row else None
+    elif character is not None:
+        character = _context_copy_character(character, public=True, strip_opening=bool(chat.timeline_id))
+
+    state_snapshot = _context_snapshot(
+        session,
+        getattr(chat, "state_snapshot", None),
+        viewer=viewer,
+        catalog=catalog,
+        world_id=getattr(chat, "world_id", None),
+        timeline_id=getattr(chat, "timeline_id", None),
+        cutaway_character_ids=cutaway_character_ids,
+        cutaway_location_id=cutaway_location_id,
     )
+    public_cast = scope_kwargs.get("public_cast") or []
+    speaker_names = {
+        getattr(row, "id", None): getattr(row, "name", None)
+        for row in scoped_characters
+        if getattr(row, "id", None) and getattr(row, "name", None)
+    }
+    speaker_names.update(
+        {
+            row.get("id"): row.get("name")
+            for row in public_cast
+            if isinstance(row, dict) and row.get("id") and row.get("name")
+        }
+    )
+    clock = state_snapshot.get("world_clock") if isinstance(state_snapshot.get("world_clock"), dict) else {}
+    story_location = clock.get("location") or (None if chat.timeline_id else chat.story_location) or ""
+    story_time = clock.get("time_of_day") or chat.story_time or ""
 
     from services.agent_variants import resolve_agent
 
@@ -228,10 +389,10 @@ async def enqueue_scene_illustration_job(
     template = resolved.prompt_template if resolved is not None else FALLBACK_ILLUSTRATOR_PROMPT
     system_prompt = render_agent_template(
         template,
-        character_name=character.name if character else "Character",
-        user_name=chat.persona_name or "User",
-        story_location=chat.story_location or "",
-        story_time=chat.story_time or "",
+        character_name=getattr(character, "name", None) or "Narrator",
+        user_name="User" if cutaway_character_ids is not None else getattr(chat, "persona_name", None) or "User",
+        story_location=story_location,
+        story_time=story_time,
     )
     system_prompt += (
         "\n\nFRAMING RULE: Write a complete, un-truncated prompt describing BOTH the focal subject "
@@ -243,23 +404,43 @@ async def enqueue_scene_illustration_job(
         "shot framing that character and prop prominently in the foreground rather than a distant wide landscape."
     )
 
-    recent_messages = _load_session_messages(session, chat_id, branch_id=branch_id)
+    recent_messages = _load_session_messages(
+        session,
+        chat_id,
+        branch_id=branch_id,
+        viewer=viewer,
+        cutaway_character_ids=cutaway_character_ids,
+    )
     if use_scene_graph:
         context = _scene_graph_context(
             chat,
             character,
             recent_messages=recent_messages,
             available_models=_available_scene_models(session),
+            viewer=viewer,
+            catalog=catalog,
+            state_snapshot=state_snapshot,
+            public_cast=public_cast,
+            speaker_names=speaker_names,
+            cutaway_character_ids=cutaway_character_ids,
+            cutaway_location_id=cutaway_location_id,
         )
     else:
         context = _illustration_context(
             chat,
             character,
             recent_messages=recent_messages,
+            viewer=viewer,
+            catalog=catalog,
+            state_snapshot=state_snapshot,
+            public_cast=public_cast,
+            speaker_names=speaker_names,
+            cutaway_character_ids=cutaway_character_ids,
+            cutaway_location_id=cutaway_location_id,
         )
 
-    checkpoint = character.checkpoint if character else None
-    if not checkpoint:
+    checkpoint = getattr(character, "checkpoint", None) if character else None
+    if not checkpoint and not getattr(chat, "timeline_id", None):
         try:
             from services.chat_utils import resolve_scenario_defaults
 
@@ -283,7 +464,7 @@ async def enqueue_scene_illustration_job(
         ],
         type_="illustrator",
         chat_id=chat_id,
-        character_id=character.id if character else None,
+        character_id=getattr(character, "id", None) if character else None,
         model=chat.llm_model or None,
         session=session,
         workspace="chat",

@@ -13,7 +13,7 @@ import ChronicleProseCard from '../chronicle/ChronicleProseCard';
 import ChapterDividerBanner from '../chronicle/ChapterDividerBanner';
 import { useConfirmation } from '../../store/confirmationStore';
 
-const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onContinue, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md', onOpenFocusEditor, onContinueFromProse, onChronicleRefresh }) {
+const MessageItem = memo(function MessageItem({ msg, directorOpen = false, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onContinue, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md', onOpenFocusEditor, onContinueFromProse, onChronicleRefresh }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
     const [showTrace, setShowTrace] = useState(false);
@@ -54,11 +54,11 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                 msg={msg}
                 chatId={activeChat?.id}
                 fontSize={fontSize}
-                onOpenFocusEditor={onOpenFocusEditor}
+                onOpenFocusEditor={directorOpen ? onOpenFocusEditor : null}
                 onContinueFromProse={onContinueFromProse}
                 onIllustrate={onIllustrate}
                 onGenerateTTS={onGenerateTTS}
-                onDelete={onDelete}
+                onDelete={directorOpen ? onDelete : null}
                 onProseUpdated={() => onChronicleRefresh?.()}
                 ttsEnabled={ttsEnabled}
             />
@@ -70,7 +70,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     // it into the context trace; nothing in the chat UI read it, so the
     // routing was invisible in the transcript even though it decided who
     // spoke and with which prompt variant.
-    const routedAgent = meta.context_trace?.selected_agent || null;
+    const routedAgent = directorOpen ? meta.context_trace?.selected_agent : null;
     const alternates = meta.alternates || null;
     const activeIndex = meta.active_index ?? 0;
     const altCount = alternates ? alternates.length : 0;
@@ -199,7 +199,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                 </div>
                             )}
                             <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
-                            <div className="flex items-center justify-end gap-1 mt-1.5 opacity-0 group-hover/message:opacity-100 transition-opacity">
+                            <div hidden={!directorOpen} className="flex items-center justify-end gap-1 mt-1.5 opacity-0 group-hover/message:opacity-100 transition-opacity">
                                 {onRollback && (
                                     <button
                                         type="button"
@@ -244,7 +244,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                 )}>
                     <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
                 </div>
-                <div className="flex items-center justify-center gap-1 mt-1 opacity-0 group-hover/message:opacity-100 transition-opacity">
+                <div hidden={!directorOpen} className="flex items-center justify-center gap-1 mt-1 opacity-0 group-hover/message:opacity-100 transition-opacity">
                     {onRollback && (
                         <button
                             type="button"
@@ -324,7 +324,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             <span className="truncate max-w-[110px]">{routedAgent}</span>
                         </span>
                     )}
-                    {(meta.context_trace?.user_directive || meta.directive) && (
+                    {directorOpen && (meta.context_trace?.user_directive || meta.directive) && (
                         <span
                             className="ml-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/20 text-purple-300/90 text-3xs font-mono"
                             title={`Turn Directive: "${meta.context_trace?.user_directive || meta.directive}"`}
@@ -563,7 +563,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             </div>
                         )}
                         <div className="relative z-10 flex items-center gap-1 opacity-0 group-hover/message:opacity-100 focus-within:opacity-100 transition-opacity mt-0.5 rounded-lg bg-gray-900/80 backdrop-blur-sm w-fit max-w-full px-0.5 py-0.5">
-                            {(msg.role === 'user' || msg.role === 'char') && (
+                            {directorOpen && (msg.role === 'user' || msg.role === 'char') && (
                                 <>
                                     <button
                                         onClick={() => { setDraft(msg.content); setEditing(true); }}
@@ -619,7 +619,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                     <Sparkles size={11} />
                                 </button>
                             )}
-                            {(canRegenerate || msg.role === 'user') && (
+                            {directorOpen && (canRegenerate || msg.role === 'user') && (
                                 <button
                                     onClick={() => onRegenerate?.(msg.id)}
                                     className="p-1 min-w-6 min-h-6 rounded-md text-gray-500 hover:text-green-400 hover:bg-white/5 transition-colors"
@@ -685,14 +685,14 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             >
                                 {illustratePending ? <Loader2 size={11} className="animate-spin" /> : <ImageIcon size={11} />}
                             </button>
-                            <button
+                            {directorOpen && <button
                                 onClick={() => onRollback?.(msg.id)}
                                 className="p-1 min-w-6 min-h-6 rounded-md text-gray-500 hover:text-red-400 hover:bg-white/5 transition-colors"
                                 title="Rollback chat to here"
                             >
                                 <Undo2 size={11} />
-                            </button>
-                            {(msg.role === 'char' || msg.role === 'assistant') && meta.context_trace && (
+                            </button>}
+                            {directorOpen && (msg.role === 'char' || msg.role === 'assistant') && meta.context_trace && (
                                 <button
                                     type="button"
                                     onClick={() => setShowTrace((v) => !v)}

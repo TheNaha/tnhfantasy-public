@@ -1,0 +1,17 @@
+modelRoles:
+  widget: omniroute/combo/gemini-flash-lite
+  commit: omniroute/combo/gemini-flash-lite:max
+  image: omniroute/gemini/gemini-3.1-flash-image-preview
+  advisor: omniroute/kc/nvidia/nemotron-3-ultra-550b-a55b:free
+  vision: omniroute/combo/nemotron-3-nano-omni-30b-a3b-reasoning
+  slow: omniroute/kc/meta/muse-ember-1.1:free:max
+  smol: omniroute/kc/meta/muse-ember-1.1:free:max
+  tiny: omniroute/combo/gemini-flash-lite:max
+  memory: omniroute/combo/gemini-flash-lite:max
+  judge: omniroute/kc/meta/muse-ember-1.1:free:xhigh
+  plan: omniroute/kilocode/meta/muse-ember-1.1:free:max
+  task: omniroute/kc/meta/muse-ember-1.1:free:max
+  web: web/exa
+  speech: local/phonon-31m
+  dictation: local/fluid-speech-pro
+  default: omniroute/kc/meta/muse-ember-1.1:free:xhigh

@@ -1,4 +1,3 @@
-import copy
 import asyncio
 import difflib
 import math
@@ -485,9 +484,7 @@ def create_story(
             raise NotFoundError("Timeline", anchor_commit.timeline_id)
         if req.world_id and req.world_id != source_timeline.world_id:
             raise ValidationError("Forked story must belong to the source timeline's world.")
-        snap_at_anchor, _ = _timeline_service.snapshot_at(session, anchor_commit)
-        if isinstance(snap_at_anchor, dict) and snap_at_anchor:
-            inherited_snapshot = snapshot_copy(snap_at_anchor)
+        inherited_snapshot = _timeline_service.resolve_moment(session, source_timeline, at=anchor_commit)["snapshot"]
 
     # World first: source timeline when forking → explicit → first cast member's → shared bucket.
     _first_char_world = None
@@ -517,48 +514,18 @@ def create_story(
             raise NotFoundError("Persona", req.persona_id)
 
     world_row = session.get(World, effective_world_id)
-    resolved_start_day = (
-        req.start_day
-        if req.start_day is not None
-        else (
-            anchor_commit.clock_day
-            if anchor_commit and anchor_commit.clock_day
-            else (source_timeline.start_day if source_timeline else None)
-        )
-    )
-    resolved_start_tick = (
-        req.start_tick
-        if req.start_tick is not None
-        else (
-            anchor_commit.clock_tick
-            if anchor_commit and anchor_commit.clock_tick is not None
-            else (source_timeline.start_tick if source_timeline else None)
-        )
-    )
-    resolved_start_phase = (
-        req.start_phase.strip()
-        if isinstance(req.start_phase, str) and req.start_phase.strip()
-        else (
-            anchor_commit.clock_phase
-            if anchor_commit and anchor_commit.clock_phase
-            else (source_timeline.start_phase if source_timeline else None)
-        )
-    )
-    start_loc_id = (
-        req.start_location_id
-        or (req.location_ids[0] if req.location_ids else None)
-        or (anchor_commit.clock_location_id if anchor_commit else None)
-        or (source_timeline.start_location_id if source_timeline else None)
+    anchor_clock = inherited_snapshot.get("world_clock", {})
+    resolved_start_day = req.start_day if req.start_day is not None else anchor_clock.get("day")
+    resolved_start_tick = req.start_tick if req.start_tick is not None or req.start_phase else anchor_clock.get("tick")
+    resolved_start_phase = (req.start_phase or "").strip() or anchor_clock.get("time_of_day")
+    start_loc_id = req.start_location_id or (
+        req.location_ids[0] if req.location_ids else anchor_clock.get("location_id")
     )
     if start_loc_id:
         _sloc = session.get(Location, start_loc_id)
         if _sloc is not None:
             assert_world_compatible(session, _sloc, effective_world_id, kind="Location")
-    start_loc_label = (
-        req.start_location_label
-        or (anchor_commit.clock_location_label if anchor_commit else None)
-        or (source_timeline.start_location_label if source_timeline else None)
-    )
+    start_loc_label = req.start_location_label or anchor_clock.get("location")
     if not start_loc_label and start_loc_id:
         _sloc_obj = session.get(Location, start_loc_id)
         if _sloc_obj is not None:
@@ -589,26 +556,34 @@ def create_story(
         session.get(Scenario, req.scenario_id) if req.scenario_id else world_scenario(session, effective_world_id)
     )
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
-    if isinstance(req.state_snapshot, dict) and req.state_snapshot:
+    if anchor_commit:
+        from services.world_architect.additions import require_adopted
+
+        require_adopted(session, effective_world_id, inherited_snapshot, req.model_dump())
+    elif isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
     story_time_str = (
         _timeline_service.format_clock_tick(world_row, resolved_start_day or 1, resolved_start_tick)
         if resolved_start_tick is not None
         else (resolved_start_phase or None)
     )
-    initial_snapshot = seed_initial_state_snapshot(
-        session=session,
-        character=primary_char,
-        scenario=scenario_obj,
-        persona=persona,
-        persona_name=req.persona_name or (persona.name if persona else None),
-        persona_description=req.persona_description or (persona.description if persona else None),
-        story_location=start_loc_label,
-        story_time=story_time_str,
-        additional_characters=extra_chars,
-        existing_snapshot=initial_snapshot,
-        start_day=resolved_start_day,
-        start_tick=resolved_start_tick,
+    initial_snapshot = (
+        initial_snapshot
+        if anchor_commit
+        else seed_initial_state_snapshot(
+            session=session,
+            character=primary_char,
+            scenario=scenario_obj,
+            persona=persona,
+            persona_name=req.persona_name or (persona.name if persona else None),
+            persona_description=req.persona_description or (persona.description if persona else None),
+            story_location=start_loc_label,
+            story_time=story_time_str,
+            additional_characters=extra_chars,
+            existing_snapshot=initial_snapshot,
+            start_day=resolved_start_day,
+            start_tick=resolved_start_tick,
+        )
     )
 
     story = Story(
@@ -684,6 +659,7 @@ def create_story(
             start_location_label=start_loc_label or _seeded_clock.get("location"),
             initial_snapshot=initial_snapshot,
         )
+    _timeline_service.stamp_play(_timeline_service.timeline_for_story(session, story))
     session.commit()
     session.refresh(story)
     return story
@@ -693,7 +669,9 @@ def create_story(
 def get_story(
     story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
 ):
-    return get_or_404(story_repo.get(story_id), "Story", story_id)
+    from services.owner_moments import resolved_owner
+
+    return resolved_owner(session, get_or_404(story_repo.get(story_id), "Story", story_id))
 
 
 @router.get("/{story_id}/export")
@@ -1296,6 +1274,11 @@ def update_story(
             scenario_id=update_data.get("scenario_id", story.scenario_id),
             persona_id=update_data.get("persona_id", story.persona_id),
         )
+        if not _story_world_changing and story.timeline_id:
+            from services.world_architect.additions import require_adopted
+            from services.owner_moments import resolved_owner
+
+            require_adopted(session, story.world_id, resolved_owner(session, story).state_snapshot, update_data)
 
     from services.updater_service import snapshot_copy as _snapshot_copy
 
@@ -1322,8 +1305,11 @@ def update_story(
         if _tl is not None and _tl.world_id != requested_world_id:
             link_to_world(session, _tl, requested_world_id)
 
+    from services.owner_moments import stage_editor_change
+
     story.updated_at = datetime.now(timezone.utc)
     session.add(story)
+    stage_editor_change(session, story, update_data)
     session.commit()
     session.refresh(story)
     return story
@@ -1601,28 +1587,29 @@ def _continue_story_prep_sync(
 
     story = story_repo.get(story_id)
 
+    if story is not None:
+        from services import timeline_service as ts
+        from core.exceptions import WorldConflict
+
+        timeline = ts.timeline_for_story(session, story)
+        if timeline is not None:
+            head, tip = ts.head_commit(session, timeline), ts.tip_commit(session, timeline)
+            if head and tip and head.id != tip.id:
+                from api.routes.world_vault.timelines import fork_story_at_beat
+
+                beat = session.get(StoryBeat, head.beat_id) if head.beat_id else None
+                if beat is None:
+                    raise WorldConflict("Choose a story beat to start an alternative path.", field="play_version")
+                ts.claim_moment(session, timeline, play_version=timeline.play_version, head_commit_id=head.id)
+                fork = fork_story_at_beat(session, story, beat, branch_name="After rewind")
+                story = fork["story"]
+                chapter = fork["chapter_map"].get(beat.chapter_id)
+                if chapter is None:
+                    raise WorldConflict("The selected chapter is not on this path.", field="play_version")
+                session.commit()
+                session.refresh(story)
+                session.refresh(chapter)
     if prompt:
-        # Continue-after-rewind auto-fork: HEAD behind the tip means the user's
-        # next beat would overwrite the abandoned future. Fork the story at
-        # HEAD first and continue on the fork (mirrors the chat send seam).
-        if story is not None:
-            from services import timeline_service as _ts
-
-            _tl = _ts.timeline_for_story(session, story)
-            if _tl is not None:
-                _head = _ts.head_commit(session, _tl)
-                _tip = _ts.tip_commit(session, _tl)
-                if _head is not None and _tip is not None and _head.id != _tip.id and _head.beat_id:
-                    _anchor_beat = session.get(StoryBeat, _head.beat_id)
-                    if _anchor_beat is not None:
-                        from api.routes.world_vault.timelines import fork_story_at_beat
-
-                        _result = fork_story_at_beat(session, story, _anchor_beat, branch_name="After rewind")
-                        session.commit()
-                        story = _result["story"]
-                        _fork_chapter = _result["chapter_map"].get(chapter.id)
-                        if _fork_chapter is not None:
-                            chapter = _fork_chapter
         append_beat(chapter, session, role=StoryBeatRole.USER.value, content=prompt)
         session.add(chapter)
         session.commit()
@@ -1657,7 +1644,10 @@ async def _enqueue_story_continuation(
     """
     from services.context_builder import build_context
 
+    from services.play_guard import capture_origin, require_origin
+
     story_id = chapter.story_id
+    origin = capture_origin(session, story) if story else None
 
     # Build story context using the shared context builder so we get
     # semantic lorebook injection, context pruning, and consistent formatting.
@@ -1832,6 +1822,7 @@ async def _enqueue_story_continuation(
         # needs to see the key to know whether it was configured at all — this is
         # what lets a story's own cap survive past the first hop.
         extra_metadata={
+            "play_origin": origin,
             "agentic": story_agentic,
             "max_agentic_depth": story.max_agentic_depth,
             # Which beat this take belongs on. A retry's context is identical to
@@ -1846,6 +1837,7 @@ async def _enqueue_story_continuation(
     )
     if story_tools:
         workflow["tools"] = story_tools
+    require_origin(session, origin)
     job = await submit_llm_job(
         session,
         workflow,
@@ -2726,100 +2718,46 @@ def _beat_repo(session: Session):
 
 
 def _append_story_commit(
-    session: Session, chapter: StoryChapter, beat_id: str | None, summary: str | None = None
+    session: Session,
+    chapter: StoryChapter,
+    beat_id: str | None,
+    summary: str | None = None,
+    *,
+    origin: dict | None = None,
 ) -> None:
-    """Append the sealed story_beat commit for a just-written beat.
+    """Record the exact lived state, including meaningful empty collections."""
+    from services.play_guard import claim_output
+    from services.turn_store import advance_bound, stage_moment
+    from core.exceptions import WorldConflict
+    from services import timeline_service as ts
 
-    Failure-isolated: timeline bookkeeping must never lose a beat write.
-    The snapshot carries the story's current lived `state_snapshot` forward
-    from the previous head commit (stories have no statekeeper of their own;
-    the snapshot is inherited at chat<->story handoff and carried unchanged
-    beat to beat), so a chat started from this story resumes the same
-    clock/inventory/relationships instead of a thin pointer dict.
-    """
     if not beat_id:
         return
-    try:
-        from services import timeline_service as _ts
-
-        story = session.get(Story, chapter.story_id)
-        if story is None:
-            return
-        timeline = _ts.timeline_for_story(session, story)
-        if timeline is None:
-            return
-        _head_c = _ts.head_commit(session, timeline)
-        _prev_snap, _prev_src = _ts.snapshot_at(session, _head_c)
-        _head_state = (
-            copy.deepcopy(_prev_snap["state_snapshot"])
-            if isinstance(_prev_snap, dict) and isinstance(_prev_snap.get("state_snapshot"), dict)
-            else (copy.deepcopy(_prev_snap) if isinstance(_prev_snap, dict) else {})
-        )
-        _story_state = (
-            copy.deepcopy(story.state_snapshot)
-            if isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot
-            else {}
-        )
-        # Prefer whichever snapshot has the further-along clock so a stale
-        # story.state_snapshot never rolls a shared timeline backward (e.g.
-        # Bell 65 -> Bell 1 after pulses).
-        def _clk_key(s: dict) -> tuple[int, int]:
-            c = s.get("world_clock") if isinstance(s.get("world_clock"), dict) else {}
-            d = c.get("day") if isinstance(c.get("day"), int) else 0
-            t = c.get("tick") if isinstance(c.get("tick"), int) else 0
-            return (d, t)
-
-        if _head_state and (not _story_state or _clk_key(_head_state) > _clk_key(_story_state)):
-            _prev_state = _head_state
-        else:
-            _prev_state = _story_state or _head_state
-            if _head_state:
-                if not _prev_state.get("consequence_threads") and _head_state.get("consequence_threads"):
-                    _prev_state["consequence_threads"] = copy.deepcopy(_head_state["consequence_threads"])
-                if not _prev_state.get("world_flags") and _head_state.get("world_flags"):
-                    _prev_state["world_flags"] = copy.deepcopy(_head_state["world_flags"])
-        _wc = dict(_prev_state.get("world_clock") or {}) if isinstance(_prev_state.get("world_clock"), dict) else {}
-        if _head_c is not None and isinstance(_head_c.clock_day, int):
-            _hc_key = (_head_c.clock_day, _head_c.clock_tick if isinstance(_head_c.clock_tick, int) else 0)
-            if _hc_key > _clk_key(_prev_state):
-                _wc["day"] = _hc_key[0]
-                _wc["tick"] = _hc_key[1]
-                if _head_c.clock_phase:
-                    _wc["time_of_day"] = _head_c.clock_phase
-        _story_world = session.get(World, timeline.world_id) if timeline.world_id else None
-        _new_day, _new_tick, _new_phase = _ts.advance_clock_ticks(
-            _story_world,
-            day=_wc.get("day") if isinstance(_wc.get("day"), int) else timeline.start_day,
-            tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else timeline.start_tick,
-            phase=_wc.get("time_of_day") or timeline.start_phase,
-            delta_ticks=_ts.STORY_BEAT_BASELINE_TICKS,
-        )
-        _wc["day"] = _new_day
-        _wc["tick"] = _new_tick
-        _wc["time_of_day"] = _new_phase
-        _prev_state["world_clock"] = _wc
-        story.state_snapshot = copy.deepcopy(_prev_state)
-        session.add(story)
-        _ts.append_commit(
-            session,
-            timeline,
-            kind="story_beat",
-            beat_id=beat_id,
-            snapshot_after={
-                "memory": story.memory,
-                "chapter_id": chapter.id,
-                "beat_id": beat_id,
-                "state_snapshot": copy.deepcopy(_prev_state),
-            },
-            clock_day=_new_day,
-            clock_phase=_new_phase,
-            clock_tick=_new_tick,
-            clock_location_label=_wc.get("location"),
-            summary=summary,
-            sealed=True,
-        )
-    except Exception as exc:
-        logger.warning("story_timeline_commit_failed", chapter_id=chapter.id, beat_id=beat_id, error=str(exc))
+    story = session.get(Story, chapter.story_id)
+    timeline = ts.timeline_for_story(session, story) if story else None
+    if not timeline:
+        return
+    moment = ts.resolve_moment(session, timeline)
+    if moment["rewound"]:
+        raise WorldConflict("Start an alternative path before editing this beat.", field="play_version")
+    beat = session.get(StoryBeat, beat_id)
+    if not beat:
+        return
+    claim_output(session, timeline, origin)
+    if not beat.source_job_id:
+        ts.stamp_play(timeline)
+    snap, events = advance_bound(session, timeline, moment["snapshot"], elapsed_ticks=ts.STORY_BEAT_BASELINE_TICKS)
+    stage_moment(
+        session,
+        timeline,
+        snap,
+        events,
+        kind="story_beat",
+        beat_id=beat_id,
+        summary=summary,
+        sealed=not bool(beat.source_job_id),
+        wrapper={"memory": story.memory, "chapter_id": chapter.id, "beat_id": beat_id},
+    )
 
 
 def write_beats(chapter: StoryChapter, session: Session, beats: list[dict]) -> list[dict]:
@@ -2909,6 +2847,7 @@ def append_beat(
     content: str,
     source_job_id: str | None = None,
     extra: dict[str, Any] | None = None,
+    origin: dict | None = None,
 ) -> dict[str, Any] | None:
     """Add a beat to the end of a chapter and re-render the prose.
 
@@ -2947,8 +2886,6 @@ def append_beat(
             extra=None,
         )
         existing = repo.list_by_chapter(chapter.id)
-        if existing:
-            _append_story_commit(session, chapter, existing[-1].get("id"), summary="Opening prose absorbed")
     repo.append(
         chapter.id,
         role=role,
@@ -2959,7 +2896,9 @@ def append_beat(
     )
     beats = sync_from_rows(chapter, session)
     if beats:
-        _append_story_commit(session, chapter, beats[-1].get("id"), summary=(content or "")[:120] or None)
+        _append_story_commit(
+            session, chapter, beats[-1].get("id"), summary=(content or "")[:120] or None, origin=origin
+        )
     return beats[-1] if beats else None
 
 
@@ -2972,6 +2911,7 @@ def append_beat_alternate(
     retry_of: str,
     source_job_id: str | None = None,
     extra: dict[str, Any] | None = None,
+    origin: dict | None = None,
 ) -> dict[str, Any] | None:
     """Add a second take of an existing beat, keeping the first.
 
@@ -3010,6 +2950,7 @@ def append_beat_alternate(
             content=content,
             source_job_id=source_job_id,
             extra=extra,
+            origin=origin,
         )
     row = repo.get(retry_of)
     if row is None or row.chapter_id != chapter.id:
@@ -3024,8 +2965,16 @@ def append_beat_alternate(
             content=content,
             source_job_id=source_job_id,
             extra=extra,
+            origin=origin,
         )
 
+    from services.play_guard import claim_output
+    from services.timeline_service import timeline_for_story
+
+    story = session.get(Story, chapter.story_id)
+    timeline = timeline_for_story(session, story) if story else None
+    if timeline:
+        claim_output(session, timeline, origin)
     alternates = list(row.alternates or [])
     if not alternates:
         # The first retry: seed the list with the beat's own take, stamped with
@@ -3920,49 +3869,9 @@ def start_chat_from_story(
     session.add(chat)
     session.commit()
     session.refresh(chat)
-    # Timeline (mandatory) with lineage: this chat forks from the story's
-    # timeline head, so the scene seed and the story's trajectory stay linked.
-    from services import timeline_service as _ts
+    from services.owner_moments import stage_conversion
 
-    _story_tl = _ts.timeline_for_story(session, story)
-    _head = _ts.head_commit(session, _story_tl) if _story_tl else None
-    if _story_tl is not None and _head is not None:
-        _ts.fork_timeline(
-            session,
-            _story_tl,
-            at_commit=_head,
-            new_name=chat.name,
-            chat_id=chat.id,
-            start_location_id=chat.location_id,
-        )
-    else:
-        _ts.create_timeline(
-            session,
-            world_id=story.world_id,
-            kind="chat",
-            chat_id=chat.id,
-            name=chat.name,
-            start_location_id=chat.location_id,
-        )
-    try:
-        _story_snap, _story_src = _ts.snapshot_at(session, _head) if _head else (None, None)
-        _lived_in = None
-        if isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot:
-            _lived_in = story.state_snapshot
-        elif isinstance(_story_snap, dict) and isinstance(_story_snap.get("state_snapshot"), dict):
-            _lived_in = _story_snap["state_snapshot"]
-        elif isinstance(_story_snap, dict) and _story_snap.get("world_clock"):
-            _lived_in = _story_snap
-        if isinstance(_lived_in, dict):
-            chat.state_snapshot = copy.deepcopy(_lived_in)
-            _wc_in = _lived_in.get("world_clock") if isinstance(_lived_in.get("world_clock"), dict) else {}
-            if not chat.story_time and isinstance(_wc_in.get("time_of_day"), str) and _wc_in["time_of_day"]:
-                chat.story_time = _ts.snap_phase(session.get(World, story.world_id), _wc_in["time_of_day"])
-            if not chat.story_location and isinstance(_wc_in.get("location"), str) and _wc_in["location"]:
-                chat.story_location = _wc_in["location"]
-            session.add(chat)
-    except Exception as _inherit_exc:
-        logger.warning("story_to_chat_snapshot_inherit_failed", story_id=story.id, error=str(_inherit_exc))
+    stage_conversion(session, story, chat)
     session.commit()
     session.refresh(chat)
 

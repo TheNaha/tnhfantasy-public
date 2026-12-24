@@ -70,13 +70,25 @@ describe('EnterWorldModal custom start', () => {
         mockPost.mockResolvedValue({ id: 'chat-2', timeline_id: 'tl-2' });
     });
 
-    it('asks the dashboard hook for the latest timeline, not an options object (FK-1)', async () => {
+    it('offers canon rather than inheriting the last played scene', async () => {
         renderModal();
         await screen.findByRole('button', { name: /Aedros/i });
         expect(mockUseWorldDashboard).toHaveBeenCalled();
         for (const call of mockUseWorldDashboard.mock.calls) {
-            expect(call[1]).toBe('latest');
+            expect(call[1]).toBe('canon');
         }
+    });
+
+    it('double-clicks an alternate without rounding its exact tick or carrying another cast', async () => {
+        mockUseWorldDashboard.mockReturnValue({ data: { ...DASHBOARD_DATA, scenarios: [
+            { id: 'primary', is_primary: true, name: 'Morning arrival', start_tick: 0, character_ids: ['char-1'] },
+            { id: 'alternate', name: 'Evening chess', start_tick: 73, character_ids: [] },
+        ] } });
+        mockPost.mockResolvedValue({ chat_id: 'c2', timeline_id: 't2' });
+        renderModal();
+        fireEvent.click(await screen.findByRole('button', { name: /Aedros/i }));
+        fireEvent.doubleClick(await screen.findByText('Evening chess'));
+        await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/v2/scenarios/alternate/launch', { mode: 'chat' }));
     });
 
     it('creates a chat carrying the location id, not just its name', async () => {

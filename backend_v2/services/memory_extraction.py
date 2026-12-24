@@ -10,9 +10,9 @@ from datetime import datetime, timezone
 
 from sqlmodel import Session, select
 
-from core.entities import CharacterMemory, Message, MessageRole
+from core.entities import Chat, CharacterMemory, Message, MessageRole, Timeline
 from infrastructure.logging import get_logger
-from infrastructure.repositories.message_repo import resolve_effective_branch, thread_scope
+from infrastructure.repositories.message_repo import resolve_effective_branch
 from infrastructure.db_recovery import _rollback_if_poisoned
 from services.decision_schema import MEMORY_EXTRACTION_SCHEMA
 
@@ -39,6 +39,146 @@ MEMORY_EXTRACTION_MIN_NEW_TURNS = 2
 # produces. An exact normalised-content match is also checked, and is what
 # catches the common case at zero cost.
 MEMORY_DEDUP_MAX_DISTANCE = 0.06
+
+
+MEMORY_AUDIENCE_TAG_PREFIX = "world-audience:"
+
+
+def _normalise_audience(value) -> list[str] | None:
+    if not isinstance(value, (list, tuple, set)):
+        return None
+    audience: list[str] = []
+    for raw_key in value:
+        if not isinstance(raw_key, str):
+            return None
+        key = raw_key.strip()
+        if key in ("public", "persona"):
+            pass
+        elif key.startswith("character:") and key.removeprefix("character:"):
+            pass
+        else:
+            return None
+        if key not in audience:
+            audience.append(key)
+    return ["public"] if "public" in audience else audience
+
+
+def memory_audience_from_tags(tags: list[str] | None) -> list[str] | None:
+    """Read persisted viewer scopes; None denotes a legacy row without provenance."""
+    if tags is None:
+        return None
+    if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+        return []
+    markers = [tag[len(MEMORY_AUDIENCE_TAG_PREFIX) :] for tag in tags if tag.startswith(MEMORY_AUDIENCE_TAG_PREFIX)]
+    if not markers:
+        return None
+    return _normalise_audience(markers) or []
+
+
+def _catalog_ids(catalog: dict | None, kind: str) -> set[str] | None:
+    if catalog is None:
+        return None
+    if not isinstance(catalog, dict):
+        return set()
+    if kind not in catalog:
+        return None
+    rows = catalog.get(kind)
+    return set(rows) if isinstance(rows, dict) else set()
+
+
+def _catalog_allows_viewer(catalog: dict | None, viewer: str | None) -> bool:
+    if viewer in (None, "director", "persona", "public"):
+        return True
+    if not isinstance(viewer, str) or not viewer.startswith("character:"):
+        return False
+    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
+        return False
+    characters = _catalog_ids(catalog, "characters")
+    return characters is None or viewer.removeprefix("character:") in characters
+
+
+def _catalog_at_chat_moment(session: Session, chat: Chat) -> dict:
+    if not chat.timeline_id:
+        return {}
+    from services.timeline_service import resolve_moment
+    from services.world_architect.additions import catalog_at, revision_of
+
+    timeline = session.get(Timeline, chat.timeline_id)
+    if timeline is None:
+        return {"characters": {}}
+    snapshot = resolve_moment(session, timeline).get("snapshot")
+    if not isinstance(snapshot, dict):
+        return {"characters": {}}
+    return catalog_at(session, chat.world_id, revision_of(snapshot), kinds=("character",))
+
+
+def _memory_visible_to(memory: CharacterMemory, *, viewer: str | None, catalog: dict | None) -> bool:
+    if viewer is None or viewer == "director":
+        return True
+    if not _catalog_allows_viewer(catalog, viewer):
+        return False
+    audience = memory_audience_from_tags(memory.tags)
+    characters = _catalog_ids(catalog, "characters")
+    if catalog is not None and characters is None:
+        return False
+    if (
+        audience is not None
+        and characters is not None
+        and any(key.startswith("character:") and key.removeprefix("character:") not in characters for key in audience)
+    ):
+        return False
+    if audience is None:
+        tags = memory.tags if isinstance(memory.tags, list) else []
+        return memory.timeline_id is None and memory.source_kind in (None, "canon") and "auto-extracted" not in tags
+    from services.world_knowledge import allows
+
+    return allows(audience, viewer)
+
+
+def _message_is_excluded(message: Message) -> bool:
+    meta = message.message_metadata if isinstance(message.message_metadata, dict) else {}
+    return bool(
+        meta.get("book_only")
+        or meta.get("skip_state_update")
+        or meta.get("needs_review")
+        or meta.get("rejected")
+        or meta.get("world_disposition") in ("book_only", "superseded", "needs_review")
+    )
+
+
+def _source_audience(messages: list[Message], *, catalog: dict | None = None) -> list[str] | None:
+    if not messages:
+        return None
+    from services.world_knowledge import message_audience
+
+    characters = _catalog_ids(catalog, "characters")
+    audience: list[str] | None = None
+    for message in messages:
+        try:
+            current = _normalise_audience(message_audience(message))
+        except (AttributeError, TypeError):
+            return None
+        if current is None:
+            return None
+        if (
+            catalog is not None
+            and characters is None
+            and (message.character_id is not None or any(key.startswith("character:") for key in current))
+        ):
+            return None
+        if characters is not None and (
+            message.character_id is not None
+            and message.character_id not in characters
+            or any(key.startswith("character:") and key.removeprefix("character:") not in characters for key in current)
+        ):
+            return None
+        if audience is None:
+            audience = current
+        elif "public" in audience:
+            audience = current
+        elif "public" not in current:
+            audience = [key for key in audience if key in current]
+    return audience
 
 
 def memory_extraction_model(session) -> str:
@@ -85,26 +225,46 @@ Conversation:
 """
 
 
-def _recent_messages(session: Session, chat_id: str, branch_id: str | None = None) -> list[Message]:
-    """The newest 20 messages of ONE thread, newest first. One query, shared by both callers.
+def _recent_messages(
+    session: Session,
+    chat_id: str,
+    branch_id: str | None = None,
+    *,
+    viewer: str | None = None,
+    catalog: dict | None = None,
+) -> list[Message]:
+    """Newest eligible messages on the active branch and reachable timeline head, newest first."""
+    chat = session.get(Chat, chat_id)
+    if chat is None or not _catalog_allows_viewer(catalog, viewer):
+        return []
+    branch_id = resolve_effective_branch(session, chat_id, branch_id)
+    from services.chat_utils import history_at_head
 
-    `should_extract_memories` and `build_extraction_messages` each ran this same
-    `select(...).order_by(created_at.desc()).limit(20)`, so every chat reply
-    fetched the same twenty rows twice.
+    try:
+        recent = history_at_head(
+            session,
+            chat,
+            branch_id=branch_id,
+            viewer=viewer or "director",
+            limit=MEMORY_EXTRACTION_WINDOW,
+            tail=True,
+        )
+        if viewer and viewer != "director":
+            from services.world_knowledge import visible_messages
 
-    `branch_id` is the branch filter, and `None` means the ORIGINAL thread —
-    the same rule `MessageRepository.list_by_chat` states. An unfiltered read
-    returned every branch's copies interleaved, and those copies are what the
-    extraction prompt was given.
-    """
-    thread = thread_scope(resolve_effective_branch(session, chat_id, branch_id))
+            recent = visible_messages(recent, viewer=viewer)
+    except (AttributeError, TypeError):
+        return []
     return list(
-        session.exec(
-            select(Message)
-            .where(Message.chat_id == chat_id, thread)
-            .order_by(Message.created_at.desc())
-            .limit(MEMORY_EXTRACTION_WINDOW)
-        ).all()
+        reversed(
+            [
+                message
+                for message in recent
+                if message.role in (MessageRole.USER, MessageRole.CHAR)
+                and (message.content or "").strip()
+                and not _message_is_excluded(message)
+            ]
+        )
     )
 
 
@@ -137,12 +297,16 @@ def should_extract_memories(recent: list[Message]) -> bool:
 
 
 def build_extraction_messages(recent: list[Message]) -> list[str]:
-    """Render the extraction window as `Role: content` lines, oldest first."""
-    ordered = list(reversed(recent))
+    """Render eligible messages with speaker identity, oldest first."""
     lines = []
-    for m in ordered:
-        role = "User" if m.role == MessageRole.USER else "Character"
-        lines.append(f"{role}: {m.content}")
+    for message in reversed(recent):
+        if _message_is_excluded(message) or not (message.content or "").strip():
+            continue
+        if message.role == MessageRole.USER:
+            speaker = "User"
+        else:
+            speaker = f"Character {message.character_id}" if message.character_id else "Character"
+        lines.append(f"{speaker}: {message.content.strip()}")
     return lines
 
 
@@ -152,6 +316,9 @@ async def enqueue_memory_extraction(
     character_id: str,
     job_service,
     branch_id: str | None = None,
+    *,
+    viewer: str | None = None,
+    catalog: dict | None = None,
 ) -> bool:
     """Enqueue a background LLM job to extract memories from a chat.
 
@@ -162,8 +329,24 @@ async def enqueue_memory_extraction(
     if not memory_extraction_enabled():
         logger.debug("memory_extraction_disabled", chat_id=chat_id)
         return False
-    recent = _recent_messages(session, chat_id, branch_id)
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        return False
+    branch_id = resolve_effective_branch(session, chat_id, branch_id)
+    viewer = viewer or f"character:{character_id}"
+    if catalog is None and chat.timeline_id:
+        catalog = _catalog_at_chat_moment(session, chat)
+    if not _catalog_allows_viewer(catalog, viewer):
+        return False
+    from services.play_guard import capture_origin, matches_origin
+    from services.world_knowledge import allows
+
+    origin = capture_origin(session, chat, branch_id)
+    recent = _recent_messages(session, chat_id, branch_id, viewer=viewer, catalog=catalog)
     if not should_extract_memories(recent):
+        return False
+    source_audience = _source_audience(recent, catalog=catalog)
+    if source_audience is None or not allows(source_audience, viewer):
         return False
 
     from config import get_system_prompt_blocks
@@ -194,10 +377,19 @@ async def enqueue_memory_extraction(
         session=session,
         background=True,
         response_format=MEMORY_EXTRACTION_SCHEMA,
-        extra_metadata={"branch_id": branch_id} if branch_id else None,
+        extra_metadata={
+            "branch_id": branch_id,
+            "play_origin": origin,
+            "source_audience": source_audience,
+            "source_viewer": viewer,
+            "source_chat_id": chat_id,
+            "source_world_revision": catalog.get("revision") if catalog else None,
+        },
     )
 
     try:
+        if origin is not None and not matches_origin(session, origin):
+            return False
         job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         from services.job_queue import queue_manager
 
@@ -223,11 +415,12 @@ def parse_extraction_result(text: str) -> list[str]:
         if isinstance(parsed, dict) and isinstance(parsed.get("memories"), list):
             parsed = parsed["memories"]
         if isinstance(parsed, list):
-            return [
-                str(m.get("content") if isinstance(m, dict) else m).strip()
-                for m in parsed
-                if str(m.get("content") if isinstance(m, dict) else m).strip()
-            ]
+            result = []
+            for item in parsed:
+                content = item.get("content") if isinstance(item, dict) else item
+                if isinstance(content, str) and content.strip():
+                    result.append(content.strip())
+            return result
     except json.JSONDecodeError:
         pass
     return []
@@ -248,53 +441,55 @@ def _existing_normalized_contents(
     character_id: str,
     *,
     timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
 ) -> set[str]:
-    """Normalised content of every memory the character already has.
-
-    `content` is a Text column with no index, so this is a sequential scan of
-    one character's memories. That is acceptable because it replaces an embedding
-    forward pass per candidate plus a pgvector query per candidate, and a
-    character has hundreds of memories, not millions. An index on a normalised
-    expression would need a migration and would only pay off at a scale this
-    table is not at.
-    """
-    stmt = select(CharacterMemory.content).where(CharacterMemory.character_id == character_id)
+    """Normalised, visible memory content for exact deduplication."""
+    stmt = select(CharacterMemory).where(CharacterMemory.character_id == character_id)
     if timeline_id:
         from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
 
         ceilings = timeline_ancestry_ceilings(session, timeline_id)
         stmt = stmt.where(timeline_visibility_clause(CharacterMemory, ceilings))
-    rows = session.exec(stmt).all()
-    return {_normalize_memory_text(c) for c in rows if c}
+    return {
+        _normalize_memory_text(memory.content)
+        for memory in session.exec(stmt).all()
+        if memory.content and _memory_visible_to(memory, viewer=viewer, catalog=catalog)
+    }
 
 
-def _near_duplicate_ids(session: Session, character_id: str, embedding: list[float]) -> set[str]:
-    """IDs of existing memories within `MEMORY_DEDUP_MAX_DISTANCE` of `embedding`.
-
-    Postgres only: the column is a `Vector(384)`, so on SQLite the query raises
-    and the caller falls back to exact matching alone. That is fine — the exact
-    pass is what handles the dominant regeneration case, and the embedding pass
-    only catches light rewording.
-    """
+def _near_duplicate_ids(
+    session: Session,
+    character_id: str,
+    embedding: list[float],
+    *,
+    timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
+) -> set[str]:
+    """Visible IDs within `MEMORY_DEDUP_MAX_DISTANCE`; SQLite uses exact dedup only."""
     try:
-        rows = session.exec(
-            select(CharacterMemory.id, CharacterMemory.embedding.cosine_distance(embedding))
-            .where(
-                CharacterMemory.character_id == character_id,
-                CharacterMemory.embedding.is_not(None),
+        stmt = select(CharacterMemory, CharacterMemory.embedding.cosine_distance(embedding)).where(
+            CharacterMemory.character_id == character_id,
+            CharacterMemory.embedding.is_not(None),
+            CharacterMemory.embedding.cosine_distance(embedding) < MEMORY_DEDUP_MAX_DISTANCE,
+        )
+        if timeline_id:
+            from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+            stmt = stmt.where(
+                timeline_visibility_clause(CharacterMemory, timeline_ancestry_ceilings(session, timeline_id))
             )
-            .where(CharacterMemory.embedding.cosine_distance(embedding) < MEMORY_DEDUP_MAX_DISTANCE)
-            .limit(5)
-        ).all()
+        rows = session.exec(stmt.order_by(CharacterMemory.embedding.cosine_distance(embedding)).limit(20)).all()
     except Exception as exc:  # pragma: no cover - pgvector edge cases, or SQLite
         logger.warning("memory_dedup_vector_query_failed", error=str(exc))
-        # The caller goes on to `session.add(...)` / `commit()`. On Postgres a
-        # failed statement leaves the session pending-rollback, so those raise
-        # and the whole extraction is lost; on SQLite the session is still
-        # usable, hence the `is_active` guard.
         _rollback_if_poisoned(session)
         return set()
-    return {row[0] for row in rows if row[1] is not None}
+    return {
+        memory.id
+        for memory, distance in rows
+        if distance is not None and _memory_visible_to(memory, viewer=viewer, catalog=catalog)
+    }
 
 
 def create_memories_from_extraction(
@@ -305,6 +500,13 @@ def create_memories_from_extraction(
     timeline_id: str | None = None,
     commit_seq: int | None = None,
     source_kind: str | None = None,
+    audience: list[str] | None = None,
+    play_origin: dict | None = None,
+    branch_id: str | None = None,
+    source_chat_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
+    commit: bool = True,
 ) -> int:
     """Persist extracted memories as CharacterMemory rows with embeddings.
 
@@ -315,6 +517,11 @@ def create_memories_from_extraction(
     model was unloaded or OOM-ing was invisible to semantic recall for the rest
     of its life with nothing anywhere saying why.
 
+    ``audience`` is server-derived source provenance, persisted in reserved
+    ``tags`` markers because CharacterMemory has no audience column. ``play_origin``
+    rejects delayed results from a changed head. Set ``commit=False`` when a
+    caller already owns the guarded transaction; that path only stages and flushes.
+
     On failure the row is still written — the memory itself is the valuable part
     and it stays visible in the keyword/list paths — and it is tagged
     ``embedding-pending`` so the gap is greppable
@@ -323,8 +530,100 @@ def create_memories_from_extraction(
     would be better than a tag; that needs an entity column plus a migration and
     is outside this module's scope.
     """
+    memories = [memory.strip() for memory in memories if isinstance(memory, str) and memory.strip()]
     if not memories:
         return 0
+
+    if play_origin is not None:
+        if not isinstance(play_origin, dict) or not play_origin.get("timeline_id"):
+            return 0
+        if timeline_id and timeline_id != play_origin["timeline_id"]:
+            return 0
+        timeline_id = timeline_id or play_origin["timeline_id"]
+
+    source_chat = session.get(Chat, source_chat_id) if source_chat_id else None
+    if source_chat is not None and source_chat.timeline_id:
+        if timeline_id and timeline_id != source_chat.timeline_id:
+            return 0
+        timeline_id = timeline_id or source_chat.timeline_id
+    if timeline_id:
+        timeline = session.get(Timeline, timeline_id)
+        if timeline is None:
+            return 0
+        if source_chat is None and timeline.chat_id:
+            source_chat = session.get(Chat, timeline.chat_id)
+        if source_chat is None or source_chat.timeline_id != timeline_id:
+            return 0
+        branch_id = resolve_effective_branch(session, source_chat.id, branch_id)
+        from services.play_guard import capture_origin, matches_origin
+
+        if play_origin is None:
+            play_origin = capture_origin(session, source_chat, branch_id)
+        if (
+            play_origin is None
+            or play_origin.get("timeline_id") != timeline_id
+            or play_origin.get("branch_id") != source_chat.active_branch_id
+            or not matches_origin(session, play_origin)
+        ):
+            return 0
+        from services.timeline_service import current_head_seq
+
+        head_seq = current_head_seq(session, timeline_id)
+        if commit_seq is not None and commit_seq != head_seq:
+            return 0
+        commit_seq = head_seq
+    elif source_chat is not None:
+        branch_id = resolve_effective_branch(session, source_chat.id, branch_id)
+        from services.play_guard import capture_origin, matches_origin
+
+        if play_origin is None:
+            play_origin = capture_origin(session, source_chat, branch_id)
+        if play_origin is not None and (
+            play_origin.get("branch_id") != source_chat.active_branch_id or not matches_origin(session, play_origin)
+        ):
+            return 0
+    elif play_origin is not None:
+        return 0
+
+    if catalog is None and timeline_id and source_chat is not None:
+        catalog = _catalog_at_chat_moment(session, source_chat)
+    scoped_viewer = viewer or f"character:{character_id}"
+    if (
+        isinstance(scoped_viewer, str)
+        and scoped_viewer.startswith("character:")
+        and scoped_viewer.removeprefix("character:") != character_id
+    ):
+        return 0
+    if not _catalog_allows_viewer(catalog, scoped_viewer):
+        return 0
+    if audience is not None:
+        resolved_audience = _normalise_audience(audience)
+        if resolved_audience is None:
+            return 0
+    elif source_chat is not None:
+        recent = _recent_messages(
+            session,
+            source_chat.id,
+            branch_id,
+            viewer=scoped_viewer,
+            catalog=catalog,
+        )
+        resolved_audience = _source_audience(recent, catalog=catalog)
+    else:
+        resolved_audience = None
+    if (timeline_id or source_chat_id or viewer is not None) and resolved_audience is None:
+        return 0
+    if resolved_audience is not None:
+        from services.world_knowledge import allows
+
+        characters = _catalog_ids(catalog, "characters")
+        if characters is not None and any(
+            key.startswith("character:") and key.removeprefix("character:") not in characters
+            for key in resolved_audience
+        ):
+            return 0
+        if not resolved_audience or not allows(resolved_audience, scoped_viewer):
+            return 0
 
     from services.embedding_service import get_embedding_service
 
@@ -348,7 +647,13 @@ def create_memories_from_extraction(
     # Two passes, cheapest first: an exact normalised-content match catches the
     # common regeneration case with no vector maths at all, and the embedding
     # comparison only runs on what survives.
-    existing_contents = _existing_normalized_contents(session, character_id, timeline_id=timeline_id)
+    existing_contents = _existing_normalized_contents(
+        session,
+        character_id,
+        timeline_id=timeline_id,
+        viewer=scoped_viewer if resolved_audience is not None else None,
+        catalog=catalog,
+    )
     candidates = [m for m in memories if _normalize_memory_text(m) not in existing_contents]
     # Also dedup within this batch: the extractor can return the same fact twice.
     seen_in_batch: set[str] = set()
@@ -404,6 +709,7 @@ def create_memories_from_extraction(
             except Exception as item_exc:
                 errors[index] = item_exc
 
+    pending_rows: list[CharacterMemory] = []
     created = 0
     embedding_failures = 0
     near_duplicates = 0
@@ -412,8 +718,15 @@ def create_memories_from_extraction(
         # something the character has under slightly different wording, which the
         # normalised exact match cannot see. Skipped when this memory has no
         # vector (it failed to embed), and when the store is SQLite.
-        if embedding is not None:
-            if _near_duplicate_ids(session, character_id, embedding):
+        if embedding is not None and commit:
+            if _near_duplicate_ids(
+                session,
+                character_id,
+                embedding,
+                timeline_id=timeline_id,
+                viewer=scoped_viewer if resolved_audience is not None else None,
+                catalog=catalog,
+            ):
                 near_duplicates += 1
                 logger.info(
                     "memory_extraction_near_duplicate_dropped",
@@ -422,10 +735,15 @@ def create_memories_from_extraction(
                 )
                 continue
         now = datetime.now(timezone.utc)
+        tags = ["auto-extracted"]
+        if resolved_audience is not None:
+            tags.extend(f"{MEMORY_AUDIENCE_TAG_PREFIX}{key}" for key in resolved_audience)
+            if not resolved_audience:
+                tags.append(MEMORY_AUDIENCE_TAG_PREFIX)
         mem = CharacterMemory(
             character_id=character_id,
             content=content,
-            tags=["auto-extracted"],
+            tags=tags,
             importance=5,
             timeline_id=timeline_id,
             commit_seq=commit_seq,
@@ -444,9 +762,43 @@ def create_memories_from_extraction(
             )
         else:
             mem.embedding = embedding
-        session.add(mem)
+        pending_rows.append(mem)
         created += 1
 
+    if created == 0:
+        return 0
+    if play_origin is not None:
+        from services.play_guard import matches_origin
+
+        if not matches_origin(session, play_origin):
+            return 0
+    if source_chat is not None:
+        live_branch = session.exec(select(Chat.active_branch_id).where(Chat.id == source_chat.id)).first()
+        if live_branch != branch_id:
+            return 0
+
+    if not commit:
+        session.add_all(pending_rows)
+        session.flush()
+        return created
+
+    savepoint = session.begin_nested()
+    try:
+        session.add_all(pending_rows)
+        session.flush()
+        if play_origin is not None and not matches_origin(session, play_origin):
+            savepoint.rollback()
+            return 0
+        if source_chat is not None:
+            live_branch = session.exec(select(Chat.active_branch_id).where(Chat.id == source_chat.id)).first()
+            if live_branch != branch_id:
+                savepoint.rollback()
+                return 0
+        savepoint.commit()
+    except Exception:
+        if savepoint.is_active:
+            savepoint.rollback()
+        raise
     session.commit()
     logger.info(
         "memories_auto_created",

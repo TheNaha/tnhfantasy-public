@@ -706,6 +706,8 @@ def test_append_time_jump_refuses_rewound_timeline(session, world: World):
 
     with pytest.raises(ValidationError):
         timeline_service.append_time_jump(session, tl, day=9, phase="Night")
+
+
 # --- 2026-12-10 B-32/B-33/B-34/B-35/B-36 regression tests -------------------
 
 
@@ -821,9 +823,7 @@ def test_fork_story_at_beat_reports_approximate_without_snapshot(session: Sessio
     session.add(story)
     session.commit()
     session.refresh(story)
-    tl = timeline_service.create_timeline(
-        session, world_id=world.id, kind="story", story_id=story.id, name=story.title
-    )
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="story", story_id=story.id, name=story.title)
     session.commit()
     chapter = StoryChapter(story_id=story.id, chapter_number=1, title="C1", content="")
     session.add(chapter)
@@ -833,8 +833,21 @@ def test_fork_story_at_beat_reports_approximate_without_snapshot(session: Sessio
     session.add(beat)
     session.commit()
     session.refresh(beat)
-    # Anchor commit WITHOUT any state_snapshot (a bare story_beat).
-    timeline_service.append_commit(session, tl, kind="story_beat", beat_id=beat.id, sealed=True)
+    # Legacy bare beat. New appends supply a full snapshot automatically.
+    from core.entities import TimelineCommit
+
+    prior = timeline_service.head_commit(session, tl)
+    anchor = TimelineCommit(
+        timeline_id=tl.id,
+        seq=prior.seq + 1,
+        parent_commit_ids=[prior.id],
+        kind="story_beat",
+        beat_id=beat.id,
+        snapshot_after=None,
+    )
+    session.add(anchor)
+    session.flush()
+    tl.head_commit_id = anchor.id
     session.commit()
 
     result = fork_story_at_beat(session, story, beat)
@@ -848,9 +861,7 @@ def test_fork_story_at_beat_exact_when_snapshot_present(session: Session, world:
     session.add(story)
     session.commit()
     session.refresh(story)
-    tl = timeline_service.create_timeline(
-        session, world_id=world.id, kind="story", story_id=story.id, name=story.title
-    )
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="story", story_id=story.id, name=story.title)
     session.commit()
     chapter = StoryChapter(story_id=story.id, chapter_number=1, title="C1", content="")
     session.add(chapter)
@@ -1087,37 +1098,52 @@ def test_seed_infers_phase_from_greeting_not_evening_default(session):
 
 
 def test_bound_commit_seals_even_when_newer_turn_appended(session, world: World):
-    """Turn 2 appended before turn 1's Statekeeper lands: the bound commit
-    still seals, the newer open commit is untouched for its own turn."""
+    """A delayed Statekeeper cannot apply turn 1 after turn 2 owns HEAD."""
+    from services import play_guard
     from services.updater_service import _apply_updater_result
 
-    chat, _tl = _clock_chat(
+    chat, timeline = _clock_chat(
         session,
         world,
         {"day": 1, "tick": 960, "time_of_day": "Evening", "location": "Market"},
         story_time="Evening",
     )
-    _u1, reply1, commit1 = _turn(session, chat, _tl, 1, "brass key")
-    # Turn 2's finalisation appends its open commit before turn 1's
-    # Statekeeper result is applied (the race that left commits open).
-    _u2, reply2, commit2 = _turn(session, chat, _tl, 2, "iron amulet")
-    session.refresh(commit2)
-    assert commit2.sealed_at is not None  # sealed by its own turn's apply below via _turn
+    from copy import deepcopy
+
+    initial = {"world_clock": dict(chat.state_snapshot["world_clock"]), "inventory": []}
+    commit1 = timeline_service.append_commit(session, timeline, kind="chat_turn", snapshot_after=initial, sealed=False)
+    before_first = deepcopy(commit1.snapshot_after)
+    origin1 = play_guard.play_origin(timeline, chat.active_branch_id)
+
+    commit2_snapshot = {
+        "world_clock": dict(chat.state_snapshot["world_clock"]),
+        "inventory": ["brass key", "iron amulet"],
+    }
+    commit2 = timeline_service.append_commit(
+        session, timeline, kind="chat_turn", snapshot_after=commit2_snapshot, sealed=False
+    )
+    before_second = deepcopy(commit2.snapshot_after)
+    session.commit()
 
     result = _apply_updater_result(
         session,
         chat_id=chat.id,
         character_id=None,
         raw_text='{"inventory_add": ["late key"]}',
+        triggered_gates=["gate_inventory_or_items"],
         commit_id=commit1.id,
+        play_origin=origin1,
+        elapsed_ticks=5,
     )
-    assert result.get("applied") is True
+    assert result == {"applied": False, "world_disposition": "superseded"}
+    session.refresh(chat)
     session.refresh(commit1)
     session.refresh(commit2)
+    assert chat.state_snapshot["inventory"] == ["brass key", "iron amulet"]
     assert commit1.sealed_at is not None
-    assert commit1.snapshot_after is not None
-    assert commit2.sealed_at is not None
-    assert commit2.snapshot_after["inventory"] == ["brass key", "iron amulet"]
+    assert commit1.snapshot_after == before_first
+    assert commit2.sealed_at is None
+    assert commit2.snapshot_after == before_second
 
 
 def test_unbound_apply_seals_latest_open_and_sweeps_older_open(session, world: World):

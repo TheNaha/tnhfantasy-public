@@ -38,6 +38,11 @@ The graph is not a tree. Two things make it awkward, and both are real:
     hook, because the chain's decision depends on the state the Statekeeper
     was about to write and reading the pre-update snapshot would be a stale
     read. The `update -> chain` edge below is that handoff.
+
+Post-durable contexts may carry `commit_id`, `play_origin`, `elapsed_ticks` and
+`is_cutaway`. These values are captured at the writer boundary; stages validate
+the captured origin and never replace it with a newer timeline version after
+an await.
 """
 
 from __future__ import annotations
@@ -158,7 +163,7 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
         id="chain",
         name="Stage 6: Multi-Turn Autonomous Chaining",
         owner="laya",
-        description="Evaluates whether narrative momentum demands another autonomous turn (up to 4 turns) before yielding control back to the user.",
+        description="Evaluates momentum against the active branch and actor-visible history, skipping cutaways and stale play origins before choosing another autonomous speaker.",
         target_role="director",
         input_type="updated_snapshot_and_history",
         output_type="chaining_decision",

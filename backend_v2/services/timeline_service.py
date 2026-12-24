@@ -23,11 +23,23 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_, update
 from sqlmodel import Session, select
 
-from core.entities import Chat, Location, Story, Timeline, TimelineCommit, World
-from core.exceptions import ValidationError
+from core.entities import (
+    Chat,
+    Location,
+    Message,
+    MessageKind,
+    MessageRole,
+    Story,
+    StoryBeat,
+    StoryChapter,
+    Timeline,
+    TimelineCommit,
+    World,
+)
+from core.exceptions import ValidationError, WorldConflict
 from infrastructure.logging import get_logger
 
 logger = get_logger("timeline_service")
@@ -391,6 +403,298 @@ def resolve_start_location_label(
     return DEFAULT_START_LOCATION_LABEL
 
 
+_LIVED_WRAPPER_FIELDS = frozenset({"memory", "chapter_id", "beat_id"})
+
+
+def _has_lived_state(snapshot: dict | None) -> bool:
+    """Whether a stored snapshot contains lived facts, not just Story pointers."""
+    if not isinstance(snapshot, dict):
+        return False
+    nested = snapshot.get("state_snapshot")
+    candidate = nested if isinstance(nested, dict) else snapshot
+    return any(key not in _LIVED_WRAPPER_FIELDS for key in candidate)
+
+
+def _snapshot_copy(current):
+    """Use the shared deep-copy boundary for mutable ORM JSON values."""
+    from services.updater_service import snapshot_copy
+
+    return snapshot_copy(current)
+
+
+def _wrapper_fields(snapshot: dict | None) -> dict:
+    if not isinstance(snapshot, dict):
+        return {}
+    if not isinstance(snapshot.get("state_snapshot"), dict) and not any(
+        key in snapshot for key in _LIVED_WRAPPER_FIELDS
+    ):
+        return {}
+    import copy as _copy
+
+    return {key: _copy.deepcopy(snapshot[key]) for key in _LIVED_WRAPPER_FIELDS if key in snapshot}
+
+
+def _normalise_lived_state(snapshot: dict | None) -> dict:
+    """Detach and run the canonical timeline-state normalizers."""
+    from services.timeline_state import merge_state_deltas, normalize_timeline_state
+
+    flat = normalize_timeline_state(_extract_lived_state(snapshot))
+    return merge_state_deltas(flat, {})
+
+
+def _inherit_missing_clock(state: dict, previous: dict | None) -> None:
+    """Fill omitted clock anchors while treating an explicit location omission as cleared."""
+    import copy as _copy
+
+    old_clock = previous.get("world_clock") if isinstance(previous, dict) else None
+    old_clock = old_clock if isinstance(old_clock, dict) else {}
+    incoming = state.get("world_clock")
+    if not isinstance(incoming, dict):
+        state["world_clock"] = _copy.deepcopy(old_clock)
+        return
+    clock = _copy.deepcopy(incoming)
+    for key in ("day", "tick", "time_of_day"):
+        if key not in clock and key in old_clock:
+            clock[key] = _copy.deepcopy(old_clock[key])
+    state["world_clock"] = clock
+
+
+def _location_catalog(
+    session: Session,
+    timeline: Timeline,
+    snapshot: dict,
+    cache: dict[tuple[str, int], dict] | None = None,
+) -> dict:
+    """Return the world locations visible at this snapshot's pinned revision."""
+    from services.world_architect.additions import catalog_at, revision_of
+
+    key = (timeline.world_id, revision_of(snapshot))
+    if cache is not None and key in cache:
+        return cache[key]
+    locations = catalog_at(session, key[0], key[1], kinds=("location",)).get("locations", {})
+    if cache is not None:
+        cache[key] = locations
+    return locations
+
+
+def _location_by_label(label: str | None, locations: dict) -> Location | None:
+    cleaned = str(label or "").strip().casefold()
+    if not cleaned:
+        return None
+    matches = [row for row in locations.values() if str(getattr(row, "name", "") or "").strip().casefold() == cleaned]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_place_pair(location_id, label, locations: dict) -> tuple[str | None, str | None]:
+    """Resolve an ID/label pair without fuzzy matching or hiding a conflict."""
+
+    raw_id = str(location_id).strip() if location_id is not None else ""
+    raw_label = str(label).strip() if label is not None else ""
+    row = locations.get(raw_id) if raw_id else None
+    if row is not None:
+        row_name = str(getattr(row, "name", "") or "").strip()
+        if raw_label and raw_label.casefold() != row_name.casefold():
+            return None, raw_label
+        return raw_id, raw_label or row_name
+    if raw_label:
+        matched = _location_by_label(raw_label, locations)
+        if matched is not None:
+            return str(matched.id), str(matched.name)
+        return None, raw_label
+    return None, None
+
+
+def _place_pair_conflicts(location_id, label, locations: dict) -> bool:
+    row = locations.get(str(location_id or "").strip())
+    row_name = str(getattr(row, "name", "") or "").strip() if row is not None else ""
+    scene = str(label or "").strip()
+    return bool(row is not None and scene and scene.casefold() != row_name.casefold())
+
+
+def _anchor_value(anchor, key: str):
+    if isinstance(anchor, dict):
+        return anchor.get(key)
+    return getattr(anchor, key, None) if anchor is not None else None
+
+
+def _valid_day(value) -> int | None:
+    if type(value) is int and 1 <= value <= 2_147_483_647:
+        return value
+    return None
+
+
+def _valid_tick(value, cal: dict) -> int | None:
+    if type(value) is int and 0 <= value < cal["ticks_per_day"]:
+        return value
+    return None
+
+
+def _canonicalize_moment_snapshot(
+    session: Session,
+    timeline: Timeline,
+    world: World | None,
+    snapshot: dict | None,
+    *,
+    anchor=None,
+    state_is_current: bool,
+    genesis: bool = False,
+    owner_place: tuple[str | None, str | None] | None = None,
+    locations: dict | None = None,
+) -> dict:
+    """Return a detached lived state with clock and world-local place reconciled."""
+    import copy as _copy
+
+    from services.timeline_state import merge_state_deltas
+
+    state = _normalise_lived_state(snapshot)
+    # merge_state_deltas is the common mutable-state merge boundary; an empty
+    # delta normalizes detached legacy rows without inheriting owner-only keys.
+    state = merge_state_deltas(state, {})
+    cal = resolve_calendar(world)
+    raw_clock = state.get("world_clock")
+    clock = _copy.deepcopy(raw_clock) if isinstance(raw_clock, dict) else {}
+
+    snap_day = _valid_day(clock.get("day"))
+    snap_tick = _valid_tick(clock.get("tick"), cal)
+    anchor_day = _valid_day(_anchor_value(anchor, "clock_day"))
+    anchor_tick = _valid_tick(_anchor_value(anchor, "clock_tick"), cal)
+    snap_phase = clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None
+    anchor_phase = _anchor_value(anchor, "clock_phase")
+    anchor_phase = anchor_phase if isinstance(anchor_phase, str) else None
+
+    if state_is_current:
+        day = snap_day or anchor_day or _valid_day(timeline.start_day) or 1
+        tick = snap_tick if snap_tick is not None else anchor_tick
+        if tick is None:
+            phase = snap_phase or anchor_phase or timeline.start_phase
+            tick = tick_of_phase(cal, snap_phase if snap_phase else phase)
+    else:
+        day = anchor_day or snap_day or _valid_day(timeline.start_day) or 1
+        tick = anchor_tick if anchor_tick is not None else snap_tick
+        if tick is None:
+            phase = anchor_phase or snap_phase or timeline.start_phase
+            tick = tick_of_phase(cal, phase)
+    if tick is None:
+        tick = _valid_tick(timeline.start_tick, cal)
+    if tick is None:
+        tick = tick_of_phase(cal, timeline.start_phase)
+    phase = phase_at_tick(cal, tick)
+    clock["day"] = day
+    clock["tick"] = tick
+    clock["time_of_day"] = phase
+
+    snapshot_id = clock.get("location_id")
+    snapshot_label = clock.get("location")
+    snapshot_sub = clock.get("sub_location")
+    scalar_id = _anchor_value(anchor, "clock_location_id")
+    scalar_label = _anchor_value(anchor, "clock_location_label")
+    if owner_place is not None:
+        scalar_id = scalar_id or owner_place[0]
+        scalar_label = scalar_label or owner_place[1]
+    local_locations = locations if locations is not None else _location_catalog(session, timeline, state, {})
+
+    has_snapshot_place = bool(str(snapshot_id or "").strip() or str(snapshot_label or "").strip())
+    place_needs_linking = clock.get("location_needs_linking") is True
+    snapshot_id_is_local = str(snapshot_id or "").strip() in local_locations
+    place_conflict = False
+    if state_is_current and has_snapshot_place:
+        place_conflict = _place_pair_conflicts(snapshot_id, snapshot_label, local_locations)
+        if place_needs_linking and not snapshot_id_is_local:
+            place_id, place_label = None, str(snapshot_label or "").strip() or None
+        else:
+            place_id, place_label = _resolve_place_pair(snapshot_id, snapshot_label, local_locations)
+        sub_location = snapshot_sub
+    elif not state_is_current and (scalar_id or scalar_label):
+        place_conflict = _place_pair_conflicts(scalar_id, scalar_label, local_locations)
+        place_id, place_label = _resolve_place_pair(scalar_id, scalar_label, local_locations)
+        sub_location = None
+    elif has_snapshot_place:
+        place_conflict = _place_pair_conflicts(snapshot_id, snapshot_label, local_locations)
+        if place_needs_linking:
+            place_id, place_label = None, str(snapshot_label or "").strip() or None
+        else:
+            place_id, place_label = _resolve_place_pair(snapshot_id, snapshot_label, local_locations)
+        sub_location = snapshot_sub
+    elif scalar_id or scalar_label:
+        place_conflict = _place_pair_conflicts(scalar_id, scalar_label, local_locations)
+        place_id, place_label = _resolve_place_pair(scalar_id, scalar_label, local_locations)
+        sub_location = None
+    elif genesis:
+        start_label = timeline.start_location_label
+        place_conflict = _place_pair_conflicts(timeline.start_location_id, start_label, local_locations)
+        place_id, place_label = _resolve_place_pair(timeline.start_location_id, start_label, local_locations)
+        sub_location = None
+    else:
+        place_id, place_label, place_conflict = None, None, False
+        sub_location = None
+    if place_id is None and place_label is None and genesis:
+        place_label = str(timeline.start_location_label or "").strip() or DEFAULT_START_LOCATION_LABEL
+
+    clock["location_id"] = place_id
+    if place_label:
+        clock["location"] = place_label
+    else:
+        clock.pop("location", None)
+    if place_id:
+        clock.pop("location_needs_linking", None)
+    elif place_label and (place_conflict or place_needs_linking):
+        clock["location_needs_linking"] = True
+    else:
+        clock.pop("location_needs_linking", None)
+    if place_id and isinstance(sub_location, str) and sub_location.strip():
+        clock["sub_location"] = sub_location.strip()
+    else:
+        clock.pop("sub_location", None)
+    state["world_clock"] = clock
+    return state
+
+
+def _time_loop_overlay(snapshot: dict, owner_snapshot: dict | None, anchor: TimelineCommit | None) -> dict:
+    """Apply only the persona's rewind carryover at the exact rewound HEAD."""
+    import copy as _copy
+
+    if anchor is None or not isinstance(owner_snapshot, dict):
+        return snapshot
+    loop_state = _extract_lived_state(owner_snapshot)
+    loop = loop_state.get("time_loop") if isinstance(loop_state, dict) else None
+    if not isinstance(loop, dict) or type(loop.get("to_seq")) is not int or loop["to_seq"] != anchor.seq:
+        return snapshot
+    out = _copy.deepcopy(snapshot)
+    for key in ("user_skills",):
+        if isinstance(loop_state.get(key), list):
+            out[key] = _copy.deepcopy(loop_state[key])
+    if loop.get("retained_inventory") and isinstance(loop_state.get("inventory"), list):
+        out["inventory"] = _copy.deepcopy(loop_state["inventory"])
+    out["time_loop"] = _copy.deepcopy(loop)
+    return out
+
+
+def _story_snapshot_for_write(
+    session: Session,
+    timeline: Timeline,
+    lived_state: dict,
+    *,
+    raw_snapshot: dict | None = None,
+    owner: Story | None = None,
+) -> dict:
+    """Wrap a Story's flat lived state while preserving its pointer metadata."""
+    import copy as _copy
+
+    if timeline.kind != "story":
+        return _copy.deepcopy(lived_state)
+    fields = _wrapper_fields(raw_snapshot)
+    if not fields:
+        head = _head_commit(session, timeline)
+        if head is not None:
+            fields = _wrapper_fields(head.snapshot_after)
+    if owner is None and timeline.story_id:
+        owner = session.get(Story, timeline.story_id)
+    if owner is not None and "memory" not in fields:
+        fields["memory"] = owner.memory
+    fields["state_snapshot"] = _copy.deepcopy(lived_state)
+    return fields
+
+
 def create_timeline(
     session: Session,
     *,
@@ -407,13 +711,9 @@ def create_timeline(
     forked_from_timeline_id: str | None = None,
     forked_from_commit_id: str | None = None,
     initial_snapshot: dict | None = None,
+    project: bool = True,
 ) -> Timeline:
-    """Create a Timeline (+ genesis commit) and stamp the owner's mirror column.
-
-    Exactly one of `chat_id`/`story_id` must be set, matching `kind`. The
-    owner row must already exist (it is re-fetched and its `timeline_id`
-    stamped); callers create the Chat/Story first, in the same transaction.
-    """
+    """Create a Timeline and a complete, version-pinned genesis snapshot."""
     if kind == "chat" and not chat_id:
         raise ValidationError("chat timeline requires chat_id")
     if kind == "story" and not story_id:
@@ -421,18 +721,16 @@ def create_timeline(
     if kind not in ("chat", "story"):
         raise ValidationError(f"unknown timeline kind: {kind!r}")
 
-    _world = session.get(World, world_id)
-    _cal = resolve_calendar(_world)
-    if isinstance(start_tick, int):
-        if not 0 <= start_tick < _cal["ticks_per_day"]:
-            raise ValidationError(
-                f"start_tick {start_tick} is outside this world's day ({_cal['ticks_per_day']} ticks)"
-            )
-        _resolved_tick = start_tick
-        _resolved_phase = phase_at_tick(_cal, start_tick)
+    world = session.get(World, world_id)
+    cal = resolve_calendar(world)
+    if type(start_tick) is int:
+        if not 0 <= start_tick < cal["ticks_per_day"]:
+            raise ValidationError(f"start_tick {start_tick} is outside this world's day ({cal['ticks_per_day']} ticks)")
+        resolved_tick = start_tick
+        resolved_phase = phase_at_tick(cal, start_tick)
     else:
-        _resolved_phase = validate_phase(_world, start_phase or DEFAULT_START_PHASE)
-        _resolved_tick = tick_of_phase(_cal, _resolved_phase)
+        resolved_phase = validate_phase(world, start_phase or DEFAULT_START_PHASE)
+        resolved_tick = tick_of_phase(cal, resolved_phase)
     timeline = Timeline(
         world_id=world_id,
         kind=kind,
@@ -441,11 +739,9 @@ def create_timeline(
         name=name or "",
         forked_from_timeline_id=forked_from_timeline_id,
         forked_from_commit_id=forked_from_commit_id,
-        # Bounded to the PG INTEGER range: an unbounded start_day overflows
-        # on insert against Postgres (SQLite masks it).
-        start_day=start_day if isinstance(start_day, int) and 1 <= start_day <= 2_147_483_647 else 1,
-        start_phase=_resolved_phase or DEFAULT_START_PHASE,
-        start_tick=_resolved_tick,
+        start_day=start_day if type(start_day) is int and 1 <= start_day <= 2_147_483_647 else 1,
+        start_phase=resolved_phase or DEFAULT_START_PHASE,
+        start_tick=resolved_tick,
         start_location_id=start_location_id,
         start_location_label=resolve_start_location_label(
             session,
@@ -456,12 +752,65 @@ def create_timeline(
     session.add(timeline)
     session.flush()
 
-    owner = session.get(Chat, chat_id) if chat_id else session.get(Story, story_id)
-    if owner is not None:
-        owner.timeline_id = timeline.id
-        session.add(owner)
+    chat = session.get(Chat, chat_id) if chat_id else None
+    story = session.get(Story, story_id) if story_id else None
+    for owner in (chat, story):
+        if owner is not None:
+            owner.timeline_id = timeline.id
+            session.add(owner)
 
+    raw_snapshot = initial_snapshot
+    is_new_life = not (forked_from_timeline_id or forked_from_commit_id)
+    if raw_snapshot is None and is_new_life:
+        owner = chat if kind == "chat" else story
+        owner_state = getattr(owner, "state_snapshot", None) if owner is not None else None
+        if _has_lived_state(owner_state):
+            raw_snapshot = _snapshot_copy(owner_state)
+    state = _normalise_lived_state(raw_snapshot)
+    clock = state.get("world_clock") if isinstance(state.get("world_clock"), dict) else {}
     import copy as _copy
+
+    clock = _copy.deepcopy(clock)
+    day = _valid_day(clock.get("day")) or timeline.start_day
+    tick = _valid_tick(clock.get("tick"), cal)
+    if tick is None:
+        tick = resolved_tick
+    clock["day"] = day
+    clock["tick"] = tick
+    clock["time_of_day"] = phase_at_tick(cal, tick)
+    if not str(clock.get("location_id") or "").strip() and start_location_id:
+        clock["location_id"] = start_location_id
+    if not str(clock.get("location") or "").strip() and timeline.start_location_label:
+        clock["location"] = timeline.start_location_label
+    state["world_clock"] = clock
+
+    if is_new_life:
+        from services.world_architect.additions import seed_genesis
+
+        seed_genesis(session, world_id, state, cal)
+
+    state = _canonicalize_moment_snapshot(
+        session,
+        timeline,
+        world,
+        state,
+        anchor={
+            "clock_day": timeline.start_day,
+            "clock_phase": timeline.start_phase,
+            "clock_tick": timeline.start_tick,
+            "clock_location_id": timeline.start_location_id,
+            "clock_location_label": timeline.start_location_label,
+        },
+        state_is_current=True,
+        genesis=True,
+    )
+    clock = state["world_clock"]
+    timeline.start_day = clock["day"]
+    timeline.start_tick = clock["tick"]
+    timeline.start_phase = clock["time_of_day"]
+    timeline.start_location_id = clock.get("location_id")
+    timeline.start_location_label = clock.get("location") or DEFAULT_START_LOCATION_LABEL
+    session.add(timeline)
 
     genesis = TimelineCommit(
         timeline_id=timeline.id,
@@ -469,14 +818,12 @@ def create_timeline(
         parent_commit_ids=[],
         kind="system",
         summary=GENESIS_SUMMARY,
-        snapshot_after=_copy.deepcopy(initial_snapshot)
-        if isinstance(initial_snapshot, dict) and initial_snapshot
-        else None,
-        clock_day=timeline.start_day,
-        clock_phase=timeline.start_phase,
-        clock_tick=timeline.start_tick,
-        clock_location_id=timeline.start_location_id,
-        clock_location_label=timeline.start_location_label,
+        snapshot_after=_story_snapshot_for_write(session, timeline, state, raw_snapshot=initial_snapshot, owner=story),
+        clock_day=clock["day"],
+        clock_phase=clock["time_of_day"],
+        clock_tick=clock["tick"],
+        clock_location_id=clock.get("location_id"),
+        clock_location_label=clock.get("location"),
         sealed_at=datetime.now(timezone.utc),
     )
     session.add(genesis)
@@ -485,6 +832,8 @@ def create_timeline(
     timeline.head_commit_id = genesis.id
     session.add(timeline)
     session.flush()
+    if project:
+        sync_timeline_owners(session, genesis)
     return timeline
 
 
@@ -523,39 +872,76 @@ def append_commit(
     journal_entry_id: str | None = None,
     parent_commit_ids: list[str] | None = None,
     sealed: bool = False,
+    project: bool = True,
 ) -> TimelineCommit:
-    """Append a commit after the current head and advance HEAD to it.
+    """Append a complete lived moment and advance HEAD to it."""
+    import copy as _copy
 
-    `seq` is head.seq + 1 (genesis is 1); parents default to `[head]` — the
-    list shape leaves room for a future merge commit. Chat-turn commits are
-    appended open (`sealed=False`) and stamped by the statekeeper via
-    `seal_commit`; story commits pass `sealed=True` / `snapshot_after` inline.
-    """
     head = _head_commit(session, timeline)
-    _world = session.get(World, timeline.world_id)
-    try:
-        _clock_day = max(1, int(clock_day)) if clock_day is not None else None
-    except (TypeError, ValueError, OverflowError) as exc:
-        # Tolerant by contract (B-32) — but a garbage clock_day here means a
-        # caller bug; say so instead of silently storing None.
-        logger.debug("append_commit_bad_clock_day", clock_day=repr(clock_day), error=str(exc))
-        _clock_day = None
-    if _clock_day is not None and _clock_day > 2_147_483_647:
-        _clock_day = 2_147_483_647
-    _clock_phase = snap_phase(_world, clock_phase) if clock_phase is not None else None
-    _clock_tick = clock_tick if isinstance(clock_tick, int) else None
-    if _clock_tick is not None:
-        # Tick authoritative: the stored phase label derives from it.
-        _clock_phase = phase_at_tick(resolve_calendar(_world), _clock_tick)
-    elif _clock_phase is not None:
-        _clock_tick = tick_of_phase(resolve_calendar(_world), _clock_phase)
-    from sqlalchemy import func
+    world = session.get(World, timeline.world_id)
+    prior = resolve_moment(session, timeline)
+    pointer_only_story = (
+        timeline.kind == "story" and snapshot_after is not None and not _has_lived_state(snapshot_after)
+    )
+    if snapshot_after is None or pointer_only_story:
+        state = _snapshot_copy(prior["snapshot"])
+        raw_wrapper = snapshot_after if pointer_only_story else None
+        clock = state.get("world_clock") if isinstance(state.get("world_clock"), dict) else {}
+        clock = _copy.deepcopy(clock)
+        if clock_day is not None:
+            clock["day"] = clock_day
+        if clock_tick is not None:
+            clock["tick"] = clock_tick
+        elif clock_phase is not None:
+            clock["time_of_day"] = clock_phase
+            clock["tick"] = None
+        if clock_location_id is not None:
+            if clock_location_id != clock.get("location_id"):
+                clock.pop("location", None)
+                clock.pop("sub_location", None)
+            clock["location_id"] = clock_location_id
+        if clock_location_label is not None:
+            old_label = str(clock.get("location") or "").strip()
+            if clock_location_label.strip().casefold() != old_label.casefold():
+                if clock_location_id is None:
+                    clock.pop("location_id", None)
+                clock.pop("sub_location", None)
+            clock["location"] = clock_location_label
+        if clock_location_id is not None or clock_location_label is not None:
+            clock.pop("location_needs_linking", None)
+        state["world_clock"] = clock
+    else:
+        state = _extract_lived_state(snapshot_after)
+        raw_wrapper = snapshot_after
 
+    from services.world_architect.additions import revision_of
+
+    if kind == "world_introduction":
+        if "world_revision" not in state:
+            state["world_revision"] = revision_of(prior["snapshot"])
+    elif project or "world_revision" not in state:
+        state["world_revision"] = revision_of(prior["snapshot"])
+    _inherit_missing_clock(state, prior["snapshot"])
+
+    state = _canonicalize_moment_snapshot(
+        session,
+        timeline,
+        world,
+        state,
+        anchor={
+            "clock_day": clock_day,
+            "clock_phase": clock_phase,
+            "clock_tick": clock_tick,
+            "clock_location_id": clock_location_id,
+            "clock_location_label": clock_location_label,
+        },
+        state_is_current=True,
+    )
+    clock = state["world_clock"]
+    commit_snapshot = _story_snapshot_for_write(session, timeline, state, raw_snapshot=raw_wrapper)
     max_seq = int(
         session.exec(
-            select(func.coalesce(func.max(TimelineCommit.seq), 0)).where(
-                TimelineCommit.timeline_id == timeline.id
-            )
+            select(func.coalesce(func.max(TimelineCommit.seq), 0)).where(TimelineCommit.timeline_id == timeline.id)
         ).one()
         or 0
     )
@@ -566,12 +952,12 @@ def append_commit(
         kind=kind,
         message_id=message_id,
         beat_id=beat_id,
-        snapshot_after=snapshot_after,
-        clock_day=_clock_day,
-        clock_phase=_clock_phase,
-        clock_tick=_clock_tick,
-        clock_location_id=clock_location_id,
-        clock_location_label=clock_location_label,
+        snapshot_after=commit_snapshot,
+        clock_day=clock["day"],
+        clock_phase=clock["time_of_day"],
+        clock_tick=clock["tick"],
+        clock_location_id=clock.get("location_id"),
+        clock_location_label=clock.get("location"),
         summary=summary,
         journal_entry_id=journal_entry_id,
         sealed_at=datetime.now(timezone.utc) if sealed else None,
@@ -582,6 +968,8 @@ def append_commit(
     timeline.updated_at = datetime.now(timezone.utc)
     session.add(timeline)
     session.flush()
+    if project:
+        sync_timeline_owners(session, commit)
     return commit
 
 
@@ -598,51 +986,79 @@ def seal_commit(
     summary: str | None = None,
     journal_entry_id: str | None = None,
 ) -> TimelineCommit | None:
-    """Stamp an open commit's post-turn state. No-op if already sealed.
+    """Seal an open commit with its own complete post-turn snapshot."""
 
-    Returns the commit when stamped, `None` when it was already sealed (the
-    statekeeper's seal call is best-effort; a double-seal is not an error).
-    Only fields passed as non-None overwrite, so a partial seal keeps what
-    `append_commit` recorded.
-    """
     if commit.sealed_at is not None:
         return None
-    if snapshot_after is not None:
-        # Preserve the append-time (entry) snapshot: it is the state this turn
-        # STARTED from, and the only record of it once the seal overwrites
-        # `snapshot_after` with the post-turn state. It belongs on the parent
-        # commit when the parent has none yet (turn 1: the genesis commit
-        # becomes "state at timeline start", so branching from the first user
-        # message resolves to the initial state instead of HEAD).
-        if commit.snapshot_after and commit.parent_commit_ids:
-            parent = session.get(TimelineCommit, commit.parent_commit_ids[0])
-            if parent is not None and not parent.snapshot_after:
-                parent.snapshot_after = commit.snapshot_after
-                session.add(parent)
-        commit.snapshot_after = snapshot_after
-    _seal_world = None
-    if clock_phase is not None or clock_tick is not None:
-        _seal_tl = session.get(Timeline, commit.timeline_id)
-        _seal_world = session.get(World, _seal_tl.world_id) if _seal_tl is not None else None
-    if clock_day is not None:
-        try:
-            _sealed_day = max(1, int(clock_day))
-        except (TypeError, ValueError, OverflowError) as exc:
-            logger.debug("seal_commit_bad_clock_day", clock_day=repr(clock_day), error=str(exc))
-            _sealed_day = None
-        if _sealed_day is not None:
-            commit.clock_day = min(_sealed_day, 2_147_483_647)
-    if isinstance(clock_tick, int):
-        # Tick authoritative: phase label derives from it.
-        commit.clock_tick = clock_tick
-        commit.clock_phase = phase_at_tick(resolve_calendar(_seal_world), clock_tick)
-    elif clock_phase is not None:
-        commit.clock_phase = snap_phase(_seal_world, clock_phase)
-        commit.clock_tick = tick_of_phase(resolve_calendar(_seal_world), commit.clock_phase)
-    if clock_location_id is not None:
-        commit.clock_location_id = clock_location_id
-    if clock_location_label is not None:
-        commit.clock_location_label = clock_location_label
+    timeline = session.get(Timeline, commit.timeline_id)
+    if timeline is None:
+        return None
+    world = session.get(World, timeline.world_id)
+    head_is_commit = timeline.head_commit_id == commit.id
+    base_moment = resolve_moment(session, timeline, at=commit)
+    raw_wrapper = snapshot_after if snapshot_after is not None else commit.snapshot_after
+    pointer_only_story = (
+        timeline.kind == "story" and snapshot_after is not None and not _has_lived_state(snapshot_after)
+    )
+    if pointer_only_story:
+        state = _snapshot_copy(resolve_moment(session, timeline, at=commit)["snapshot"])
+    elif snapshot_after is not None:
+        state = _extract_lived_state(snapshot_after)
+    elif head_is_commit:
+        owner = session.get(Chat, timeline.chat_id) if timeline.kind == "chat" and timeline.chat_id else None
+        if owner is None and timeline.story_id:
+            owner = session.get(Story, timeline.story_id)
+        owner_state = getattr(owner, "state_snapshot", None) if owner is not None else None
+        state = (
+            _snapshot_copy(owner_state)
+            if _has_lived_state(owner_state)
+            else _extract_lived_state(commit.snapshot_after)
+        )
+    else:
+        state = _extract_lived_state(commit.snapshot_after)
+        if not _has_lived_state(commit.snapshot_after):
+            state = resolve_moment(session, timeline, at=commit)["snapshot"]
+    if not isinstance(state, dict):
+        state = {}
+
+    from services.world_architect.additions import revision_of
+
+    base_state = base_moment["snapshot"]
+    base_revision = revision_of(base_state)
+    _inherit_missing_clock(state, base_state)
+    if commit.kind != "world_introduction" or "world_revision" not in state:
+        state["world_revision"] = base_revision
+
+    anchor = {
+        "clock_day": clock_day if clock_day is not None else commit.clock_day,
+        "clock_phase": clock_phase if clock_phase is not None else commit.clock_phase,
+        "clock_tick": clock_tick if clock_tick is not None else commit.clock_tick,
+        "clock_location_id": (clock_location_id if clock_location_id is not None else commit.clock_location_id),
+        "clock_location_label": (
+            clock_location_label if clock_location_label is not None else commit.clock_location_label
+        ),
+    }
+    state = _canonicalize_moment_snapshot(
+        session,
+        timeline,
+        world,
+        state,
+        anchor=anchor,
+        state_is_current=_has_lived_state(state),
+    )
+    clock = state["world_clock"]
+    commit.snapshot_after = _story_snapshot_for_write(
+        session,
+        timeline,
+        state,
+        raw_snapshot=raw_wrapper,
+        owner=session.get(Story, timeline.story_id) if timeline.story_id else None,
+    )
+    commit.clock_day = clock["day"]
+    commit.clock_phase = clock["time_of_day"]
+    commit.clock_tick = clock["tick"]
+    commit.clock_location_id = clock.get("location_id")
+    commit.clock_location_label = clock.get("location")
     if summary is not None:
         commit.summary = summary
     if journal_entry_id is not None:
@@ -655,72 +1071,158 @@ def seal_commit(
 
 
 def sync_timeline_owners(session: Session, commit: TimelineCommit) -> None:
-    """Keep linked Chat and Story owners aligned on a shared Timeline.
-
-    When a single `Timeline` row backs both a Live Chat and a Narrative Story
-    mode, sealing a commit on either side mirrors the authoritative lived
-    `state_snapshot`, clock, and location onto the sibling owner so switching
-    modes never shows stale state.
-    """
-    import copy as _copy
-
+    """Project the exact HEAD moment onto every linked Chat and Story owner."""
     timeline = session.get(Timeline, commit.timeline_id)
-    if timeline is None or not (timeline.chat_id and timeline.story_id):
+    if timeline is None or timeline.head_commit_id != commit.id:
         return
-    # Never mirror a non-HEAD commit onto the live chat/story owners: a late
-    # post-turn updater sealing an older commit would otherwise roll back the
-    # live clock and wipe consequence_threads written by newer pulses/beats.
-    live_head = head_commit(session, timeline)
-    if live_head is not None and live_head.id != commit.id and (commit.seq or 0) < (live_head.seq or 0):
-        return
-    snap = commit.snapshot_after
-    if not isinstance(snap, dict):
-        return
-    lived = snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap
-    if not isinstance(lived, dict) or not lived:
-        return
+
+    moment = resolve_moment(session, timeline, at=commit)
+    state = moment["snapshot"]
+    world = session.get(World, timeline.world_id)
+    clock = state.get("world_clock") if isinstance(state.get("world_clock"), dict) else {}
+    day = clock.get("day") if type(clock.get("day")) is int else timeline.start_day
+    tick = clock.get("tick") if type(clock.get("tick")) is int else timeline.start_tick
+    label = clock.get("location")
+    location_id = clock.get("location_id")
     now = datetime.now(timezone.utc)
-    wc = lived.get("world_clock") if isinstance(lived.get("world_clock"), dict) else {}
-    cand_day = wc.get("day") if isinstance(wc.get("day"), int) else None
-    cand_tick = wc.get("tick") if isinstance(wc.get("tick"), int) else None
 
-    def _merge_forward(existing_snap: dict | None, incoming: dict) -> dict:
-        out = _copy.deepcopy(incoming)
-        if not isinstance(existing_snap, dict):
-            return out
-        ewc = existing_snap.get("world_clock") if isinstance(existing_snap.get("world_clock"), dict) else {}
-        e_day = ewc.get("day") if isinstance(ewc.get("day"), int) else 0
-        e_tick = ewc.get("tick") if isinstance(ewc.get("tick"), int) else 0
-        if cand_day is not None and (cand_day, cand_tick or 0) < (e_day, e_tick):
-            out["world_clock"] = _copy.deepcopy(ewc)
-        if not out.get("consequence_threads") and existing_snap.get("consequence_threads"):
-            out["consequence_threads"] = _copy.deepcopy(existing_snap["consequence_threads"])
-        if not out.get("world_flags") and existing_snap.get("world_flags"):
-            out["world_flags"] = _copy.deepcopy(existing_snap["world_flags"])
-        return out
-
-    chat = session.get(Chat, timeline.chat_id)
+    chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
     if chat is not None:
-        chat.state_snapshot = _merge_forward(chat.state_snapshot, lived)
-        if commit.clock_location_id:
-            chat.location_id = commit.clock_location_id
-        if commit.clock_location_label:
-            chat.story_location = commit.clock_location_label
-        eff_phase = (chat.state_snapshot.get("world_clock") or {}).get("time_of_day") or commit.clock_phase
-        if eff_phase:
-            chat.story_time = eff_phase
+        chat.state_snapshot = _snapshot_copy(state)
+        chat.location_id = location_id
+        chat.story_location = label
+        chat.story_time = format_clock_tick(world, day, tick)
         chat.updated_at = now
         session.add(chat)
-    story = session.get(Story, timeline.story_id)
+
+    story = session.get(Story, timeline.story_id) if timeline.story_id else None
     if story is not None:
-        story.state_snapshot = _merge_forward(story.state_snapshot, lived)
+        story.state_snapshot = _snapshot_copy(state)
+        locations = _location_catalog(session, timeline, state, {})
+        current_refs = [str(item) for item in (story.location_ids or []) if str(item) in locations]
+        if location_id:
+            story.location_ids = [location_id] + [item for item in current_refs if item != location_id]
+        else:
+            story.location_ids = current_refs
         story.updated_at = now
         session.add(story)
     session.flush()
 
 
+def claim_moment(
+    session: Session,
+    timeline: Timeline,
+    *,
+    play_version: int,
+    head_commit_id: str | None,
+) -> None:
+    """Claim one observed moment with a compare-and-swap update."""
+    statement = (
+        update(Timeline)
+        .where(
+            Timeline.id == timeline.id,
+            Timeline.play_version == play_version,
+            Timeline.head_commit_id == head_commit_id,
+        )
+        .values(play_version=Timeline.play_version + 1)
+    )
+    result = session.execute(statement)
+    if result.rowcount != 1:
+        session.rollback()
+        current = session.get(Timeline, timeline.id)
+        raise WorldConflict(
+            "The timeline changed since this moment was read; reload before continuing.",
+            field="play_version",
+            details={
+                "play_version": current.play_version if current is not None else None,
+                "head_commit_id": current.head_commit_id if current is not None else None,
+            },
+        )
+    session.refresh(timeline)
+
+
+def stamp_play(timeline: Timeline, *, at: datetime | None = None) -> None:
+    """Record an accepted interactive action without creating a commit."""
+    played_at = at or datetime.now(timezone.utc)
+    if played_at.tzinfo is None:
+        played_at = played_at.replace(tzinfo=timezone.utc)
+    else:
+        played_at = played_at.astimezone(timezone.utc)
+    timeline.last_played_at = played_at
+
+
+def resolve_moment(
+    session: Session,
+    timeline: Timeline,
+    *,
+    at: TimelineCommit | None = None,
+) -> dict:
+    """Resolve one branch-consistent lived moment without mutating its owners."""
+    if at is not None and at.timeline_id != timeline.id:
+        raise ValidationError("Commit does not belong to this timeline.", field="commit_id")
+    current_head = _head_commit(session, timeline)
+    if at is None:
+        anchor = current_head
+    else:
+        anchor = session.get(TimelineCommit, at.id)
+        if anchor is None or anchor.timeline_id != timeline.id:
+            raise ValidationError("Commit does not belong to this timeline.", field="commit_id")
+    tip = tip_commit(session, timeline)
+    raw_snapshot, state_commit = snapshot_at(session, anchor) if anchor is not None else (None, None)
+    exact_state = bool(anchor is not None and state_commit is not None and state_commit.id == anchor.id)
+    approximate = not exact_state
+
+    chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
+    story = session.get(Story, timeline.story_id) if timeline.story_id else None
+    owner = (chat or story) if timeline.kind == "chat" else (story or chat)
+    owner_snapshot = getattr(owner, "state_snapshot", None) if owner is not None else None
+    owner_place: tuple[str | None, str | None] | None = None
+    if isinstance(owner, Chat):
+        owner_place = (owner.location_id, owner.story_location)
+    elif isinstance(owner, Story):
+        refs = owner.location_ids if isinstance(owner.location_ids, list) else []
+        owner_place = (str(refs[0]) if refs else None, None)
+
+    live_tip = current_head is not None and tip is not None and current_head.id == tip.id
+    no_commits = current_head is None and tip is None
+    can_use_owner = (anchor is not None and current_head is not None and anchor.id == current_head.id and live_tip) or (
+        anchor is None and no_commits
+    )
+    state_is_current = exact_state
+    if raw_snapshot is None and can_use_owner and _has_lived_state(owner_snapshot):
+        raw_snapshot = _snapshot_copy(owner_snapshot)
+        state_is_current = True
+    state = _extract_lived_state(raw_snapshot) if _has_lived_state(raw_snapshot) else {}
+    world = session.get(World, timeline.world_id)
+    state = _canonicalize_moment_snapshot(
+        session,
+        timeline,
+        world,
+        state,
+        anchor=anchor,
+        state_is_current=state_is_current,
+        genesis=bool(anchor is not None and not (anchor.parent_commit_ids or [])),
+        owner_place=owner_place if can_use_owner else None,
+    )
+    if anchor is not None and current_head is not None and anchor.id == current_head.id:
+        state = _time_loop_overlay(state, owner_snapshot, anchor)
+
+    if "scene_character_ids" not in state:
+        from services.scene_rules import infer_legacy_company
+
+        infer_legacy_company(session, timeline, anchor, state)
+
+    return {
+        "snapshot": state,
+        "head_commit_id": anchor.id if anchor is not None else None,
+        "play_version": int(timeline.play_version or 0),
+        "approximate": approximate,
+        "rewound": bool(current_head is not None and tip is not None and current_head.id != tip.id),
+    }
+
+
 def snapshot_at(session: Session, commit: TimelineCommit | None) -> tuple[dict | None, TimelineCommit | None]:
-    """Nearest ancestor (incl. self) carrying a snapshot, walking first parents.
+    """Nearest ancestor carrying a lived snapshot, walking first parents.
 
     Returns `(snapshot, snapshot_commit)`; `(None, None)` when no ancestor has
     one (a story timeline, or a chat timeline whose backfilled/initial commits
@@ -730,13 +1232,52 @@ def snapshot_at(session: Session, commit: TimelineCommit | None) -> tuple[dict |
     current: TimelineCommit | None = commit
     while current is not None and current.id not in seen:
         seen.add(current.id)
-        if current.snapshot_after:
-            return current.snapshot_after, current
+        if _has_lived_state(current.snapshot_after):
+            return _snapshot_copy(current.snapshot_after), current
         parents = current.parent_commit_ids or []
         if not parents:
             return None, None
         current = session.get(TimelineCommit, parents[0])
     return None, None
+
+
+def _batch_snapshot_at(
+    session: Session,
+    heads: dict[str, TimelineCommit | None],
+) -> dict[str, tuple[dict | None, TimelineCommit | None]]:
+    """Resolve many first-parent snapshot chains with batched ancestor reads."""
+    resolved: dict[str, tuple[dict | None, TimelineCommit | None]] = {}
+    pending = {timeline_id: commit for timeline_id, commit in heads.items() if commit is not None}
+    visited: dict[str, set[str]] = {timeline_id: set() for timeline_id in pending}
+    while pending:
+        parent_refs: dict[str, str] = {}
+        missing: set[str] = set()
+        for timeline_id, current in pending.items():
+            if current is None or current.id in visited[timeline_id]:
+                resolved[timeline_id] = (None, None)
+                continue
+            visited[timeline_id].add(current.id)
+            if _has_lived_state(current.snapshot_after):
+                resolved[timeline_id] = (_snapshot_copy(current.snapshot_after), current)
+                continue
+            parents = current.parent_commit_ids or []
+            if not parents:
+                resolved[timeline_id] = (None, None)
+                continue
+            parent_id = parents[0]
+            parent_refs[timeline_id] = parent_id
+            missing.add(parent_id)
+        if not parent_refs:
+            break
+        rows = list(session.exec(select(TimelineCommit).where(TimelineCommit.id.in_(missing))).all())
+        by_id = {row.id: row for row in rows}
+        next_pending: dict[str, TimelineCommit | None] = {}
+        for timeline_id, parent_id in parent_refs.items():
+            next_pending[timeline_id] = by_id.get(parent_id)
+        pending = next_pending
+    for timeline_id in heads:
+        resolved.setdefault(timeline_id, (None, None))
+    return resolved
 
 
 def fork_timeline(
@@ -754,22 +1295,44 @@ def fork_timeline(
     start_location_label: str | None = None,
     initial_snapshot: dict | None = None,
 ) -> Timeline:
-    """Create the forked Timeline row pointing at the anchor commit.
+    """Create a fork from the resolved state and exact clock of its anchor."""
+    if at_commit.timeline_id != source.id:
+        raise ValidationError("Commit does not belong to the source timeline.", field="commit_id")
+    anchor = session.get(TimelineCommit, at_commit.id)
+    if anchor is None or anchor.timeline_id != source.id:
+        raise ValidationError("Commit does not belong to the source timeline.", field="commit_id")
 
-    The caller creates the new Chat/Story row first and passes its id. Start
-    fields default to the anchor commit's clock, then the source timeline's
-    start — a fork begins where it diverged, not at the original Day 1.
+    moment = resolve_moment(session, source, at=anchor)
+    resolved_snapshot = _snapshot_copy(moment["snapshot"])
+    raw_anchor_snapshot, _ = snapshot_at(session, anchor)
+    if not raw_anchor_snapshot and not (anchor.parent_commit_ids or []):
+        # A legacy empty genesis is a neutral start, not permission to copy the
+        # current owner's later inventory into a child branch.
+        resolved_snapshot = _canonicalize_moment_snapshot(
+            session,
+            source,
+            session.get(World, source.world_id),
+            {},
+            anchor=anchor,
+            state_is_current=False,
+            genesis=True,
+        )
 
-    Cross-kind lineage is first-class: a chat started from a story (or a story
-    compiled from a chat) forks ACROSS kinds, so the new timeline's `kind`
-    follows the new owner, not the source.
-    """
     kind = "chat" if chat_id else ("story" if story_id else source.kind)
-    resolved_tick = (
-        start_tick
-        if start_tick is not None
-        else (at_commit.clock_tick if at_commit.clock_tick is not None else source.start_tick)
-    )
+    clock = resolved_snapshot.get("world_clock") or {}
+    target_day = start_day if start_day is not None else clock.get("day", source.start_day)
+    target_tick = start_tick if start_tick is not None else clock.get("tick", source.start_tick)
+    target_phase = start_phase or clock.get("time_of_day") or source.start_phase
+    target_location_id = start_location_id if start_location_id is not None else clock.get("location_id")
+    target_location_label = start_location_label if start_location_label is not None else clock.get("location")
+
+    if initial_snapshot is not None and kind == "story":
+        wrapper = _wrapper_fields(initial_snapshot)
+    else:
+        wrapper = _wrapper_fields(anchor.snapshot_after)
+        if not wrapper and raw_anchor_snapshot is not None:
+            wrapper = _wrapper_fields(raw_anchor_snapshot)
+    fork_snapshot = {**wrapper, "state_snapshot": resolved_snapshot} if kind == "story" else resolved_snapshot
     return create_timeline(
         session,
         world_id=source.world_id,
@@ -777,14 +1340,14 @@ def fork_timeline(
         name=new_name,
         chat_id=chat_id,
         story_id=story_id,
-        start_day=start_day if start_day is not None else (at_commit.clock_day or source.start_day),
-        start_phase=start_phase or at_commit.clock_phase or source.start_phase,
-        start_tick=resolved_tick,
-        start_location_id=start_location_id or at_commit.clock_location_id or source.start_location_id,
-        start_location_label=(start_location_label or at_commit.clock_location_label or source.start_location_label),
+        start_day=target_day,
+        start_phase=target_phase,
+        start_tick=target_tick,
+        start_location_id=target_location_id,
+        start_location_label=target_location_label,
         forked_from_timeline_id=source.id,
-        forked_from_commit_id=at_commit.id,
-        initial_snapshot=initial_snapshot,
+        forked_from_commit_id=anchor.id,
+        initial_snapshot=fork_snapshot,
     )
 
 
@@ -893,6 +1456,255 @@ def timeline_for_story(session: Session, story: Story) -> Timeline | None:
     return session.exec(select(Timeline).where(Timeline.story_id == story.id)).first()
 
 
+def resume_by_world(session: Session, world_ids: list[str]) -> dict[str, dict]:
+    """Choose and project each world's last intentionally played live owner."""
+    requested = list(dict.fromkeys(str(world_id) for world_id in world_ids if world_id))
+    if not requested:
+        return {}
+
+    joined = session.exec(
+        select(Timeline, TimelineCommit, Chat, Story)
+        .select_from(Timeline)
+        .outerjoin(
+            TimelineCommit,
+            and_(TimelineCommit.id == Timeline.head_commit_id, TimelineCommit.timeline_id == Timeline.id),
+        )
+        .outerjoin(
+            Chat,
+            and_(Chat.id == Timeline.chat_id, Chat.world_id == Timeline.world_id),
+        )
+        .outerjoin(
+            Story,
+            and_(Story.id == Timeline.story_id, Story.world_id == Timeline.world_id),
+        )
+        .where(Timeline.world_id.in_(requested), Timeline.status == "active")
+    ).all()
+
+    candidates: dict[str, dict] = {}
+    for timeline, head, chat, story in joined:
+        if timeline.kind == "chat" and chat is None:
+            continue
+        if timeline.kind == "story" and (story is None or story.is_archived):
+            continue
+        if timeline.kind not in ("chat", "story"):
+            continue
+        candidates[timeline.id] = {
+            "timeline": timeline,
+            "head": head,
+            "chat": chat,
+            "story": story,
+        }
+    if not candidates:
+        return {}
+
+    timeline_ids = list(candidates)
+    latest_seq = (
+        select(
+            TimelineCommit.timeline_id.label("timeline_id"),
+            func.max(TimelineCommit.seq).label("max_seq"),
+        )
+        .where(TimelineCommit.timeline_id.in_(timeline_ids))
+        .group_by(TimelineCommit.timeline_id)
+        .subquery()
+    )
+    tip_rows = list(
+        session.exec(
+            select(TimelineCommit).join(
+                latest_seq,
+                and_(
+                    TimelineCommit.timeline_id == latest_seq.c.timeline_id,
+                    TimelineCommit.seq == latest_seq.c.max_seq,
+                ),
+            )
+        ).all()
+    )
+    tips = {commit.timeline_id: commit for commit in tip_rows}
+    for timeline_id, item in candidates.items():
+        if item["head"] is None:
+            item["head"] = tips.get(timeline_id)
+        item["tip"] = tips.get(timeline_id)
+
+    snapshot_pairs = _batch_snapshot_at(
+        session,
+        {timeline_id: item["head"] for timeline_id, item in candidates.items()},
+    )
+
+    def as_utc(value):
+        if not isinstance(value, datetime):
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    stamped: dict[str, list[tuple[datetime, str]]] = {}
+    legacy_worlds: set[str] = set()
+    for timeline_id, item in candidates.items():
+        timeline = item["timeline"]
+        played = as_utc(timeline.last_played_at)
+        if played is not None:
+            stamped.setdefault(timeline.world_id, []).append((played, timeline_id))
+        else:
+            legacy_worlds.add(timeline.world_id)
+
+    chosen: dict[str, tuple[dict, datetime | None, bool]] = {}
+    for world_id, rows in stamped.items():
+        _played, timeline_id = max(rows, key=lambda row: (row[0], row[1]))
+        chosen[world_id] = (candidates[timeline_id], _played, False)
+
+    legacy_candidates = [
+        item
+        for item in candidates.values()
+        if item["timeline"].world_id in legacy_worlds and item["timeline"].last_played_at is None
+    ]
+    activity_by_chat: dict[str, datetime] = {}
+    chat_ids = list({item["chat"].id for item in legacy_candidates if item["chat"] is not None})
+    if chat_ids:
+        authored_prose = and_(
+            Message.role == MessageRole.STORY,
+            Message.kind == MessageKind.PROSE,
+            Message.message_metadata["authored_by"].as_string() == "user",
+            Message.message_metadata["skip_state_update"].as_boolean().is_not(True),
+        )
+        activity_rows = session.exec(
+            select(Message.chat_id, func.max(Message.created_at))
+            .where(Message.chat_id.in_(chat_ids), or_(Message.role == MessageRole.USER, authored_prose))
+            .group_by(Message.chat_id)
+        ).all()
+        activity_by_chat = {
+            owner_id: as_utc(at) for owner_id, at in activity_rows if owner_id and as_utc(at) is not None
+        }
+
+    activity_by_story: dict[str, datetime] = {}
+    story_ids = list({item["story"].id for item in legacy_candidates if item["story"] is not None})
+    if story_ids:
+        activity_rows = session.exec(
+            select(StoryChapter.story_id, func.max(StoryBeat.created_at))
+            .join(StoryBeat, StoryBeat.chapter_id == StoryChapter.id)
+            .where(StoryChapter.story_id.in_(story_ids), StoryBeat.role == "user")
+            .group_by(StoryChapter.story_id)
+        ).all()
+        activity_by_story = {
+            owner_id: as_utc(at) for owner_id, at in activity_rows if owner_id and as_utc(at) is not None
+        }
+
+    activity_by_timeline: dict[str, datetime] = {}
+    created_by_timeline: dict[str, datetime | None] = {}
+    provisioned: dict[str, bool] = {}
+    for timeline_id, item in candidates.items():
+        timeline = item["timeline"]
+        chat, story = item["chat"], item["story"]
+        activity = activity_by_chat.get(chat.id) if chat is not None else None
+        if story is not None:
+            story_activity = activity_by_story.get(story.id)
+            if story_activity is not None and (activity is None or story_activity > activity):
+                activity = story_activity
+        if activity is not None:
+            activity_by_timeline[timeline_id] = activity
+        owner = chat if timeline.kind == "chat" else story
+        created_by_timeline[timeline_id] = as_utc(getattr(owner, "created_at", None)) or as_utc(timeline.created_at)
+        raw_snapshot, _source = snapshot_pairs[timeline_id]
+        if raw_snapshot is None:
+            owner_snapshot = getattr(owner, "state_snapshot", None) if owner is not None else None
+            lived = _extract_lived_state(owner_snapshot)
+            provisioned[timeline_id] = bool(
+                isinstance(owner_snapshot, dict)
+                and owner_snapshot.get("provisioned") is True
+                or lived.get("provisioned") is True
+            )
+        else:
+            lived = _extract_lived_state(raw_snapshot)
+            provisioned[timeline_id] = bool(raw_snapshot.get("provisioned") is True or lived.get("provisioned") is True)
+
+    for world_id in legacy_worlds:
+        if world_id in chosen:
+            continue
+        played_ids = [
+            timeline_id
+            for timeline_id, item in candidates.items()
+            if item["timeline"].world_id == world_id and timeline_id in activity_by_timeline
+        ]
+        if played_ids:
+            timeline_id = max(
+                played_ids,
+                key=lambda item_id: (activity_by_timeline[item_id], item_id),
+            )
+            chosen[world_id] = (candidates[timeline_id], activity_by_timeline[timeline_id], True)
+            continue
+        created_ids = [
+            timeline_id
+            for timeline_id, item in candidates.items()
+            if item["timeline"].world_id == world_id and not provisioned.get(timeline_id, False)
+        ]
+        if created_ids:
+            timeline_id = max(
+                created_ids,
+                key=lambda item_id: (
+                    created_by_timeline[item_id] or datetime.min.replace(tzinfo=timezone.utc),
+                    item_id,
+                ),
+            )
+            chosen[world_id] = (candidates[timeline_id], created_by_timeline[timeline_id], True)
+
+    if not chosen:
+        return {}
+    worlds = {world.id: world for world in session.exec(select(World).where(World.id.in_(list(chosen)))).all()}
+    location_cache: dict[tuple[str, int], dict] = {}
+    result: dict[str, dict] = {}
+    for world_id, (item, played_at, fallback) in chosen.items():
+        timeline = item["timeline"]
+        head = item["head"]
+        tip = item["tip"]
+        chat, story = item["chat"], item["story"]
+        owner = chat if timeline.kind == "chat" else story
+        raw_snapshot, state_commit = snapshot_pairs[timeline.id]
+        exact_state = bool(head is not None and state_commit is not None and state_commit.id == head.id)
+        owner_snapshot = getattr(owner, "state_snapshot", None) if owner is not None else None
+        live_tip = head is not None and tip is not None and head.id == tip.id
+        no_commits = head is None and tip is None
+        can_use_owner = live_tip or no_commits
+        state_current = exact_state
+        owner_place = None
+        if isinstance(owner, Chat):
+            owner_place = (owner.location_id, owner.story_location)
+        elif isinstance(owner, Story):
+            refs = owner.location_ids if isinstance(owner.location_ids, list) else []
+            owner_place = (str(refs[0]) if refs else None, None)
+        if raw_snapshot is None and can_use_owner and _has_lived_state(owner_snapshot):
+            raw_snapshot = _snapshot_copy(owner_snapshot)
+            state_current = True
+        state = _extract_lived_state(raw_snapshot) if _has_lived_state(raw_snapshot) else {}
+        world = worlds.get(world_id)
+        locations = _location_catalog(session, timeline, state, location_cache)
+        state = _canonicalize_moment_snapshot(
+            session,
+            timeline,
+            world,
+            state,
+            anchor=head,
+            state_is_current=state_current,
+            genesis=bool(head is not None and not (head.parent_commit_ids or [])),
+            owner_place=owner_place if can_use_owner else None,
+            locations=locations,
+        )
+        clock = state.get("world_clock") if isinstance(state.get("world_clock"), dict) else {}
+        stamp = as_utc(played_at)
+        owner_name = getattr(owner, "name", None) or getattr(owner, "title", None) or ""
+        result[world_id] = {
+            "timeline_id": timeline.id,
+            "chat_id": timeline.chat_id,
+            "story_id": timeline.story_id,
+            "name": timeline.name or owner_name,
+            "persona_name": getattr(owner, "persona_name", None),
+            "day": clock.get("day"),
+            "tick": clock.get("tick"),
+            "phase": clock.get("time_of_day"),
+            "location": clock.get("location"),
+            "played_at": stamp.isoformat() if stamp is not None else None,
+            "approximate": bool(fallback or not exact_state),
+        }
+    return result
+
+
 def current_head_seq(session: Session, timeline_id: str | None) -> int | None:
     """Return the integer `seq` of the timeline's current HEAD commit, or None."""
     if not timeline_id:
@@ -947,8 +1759,6 @@ def timeline_visibility_clause(model, ceilings: dict[str, int | None] | None):
     is empty (no active timeline), only Canon/legacy rows are returned so unattached
     reads never pull private memories from an unrelated timeline run.
     """
-    from sqlalchemy import and_, or_
-
     clauses = [model.timeline_id.is_(None)]
     if ceilings:
         for tl_id, max_seq in ceilings.items():
@@ -975,21 +1785,7 @@ def append_time_jump(
     location_id: str | None = None,
     summary: str | None = None,
 ) -> TimelineCommit:
-    """Append a `time_jump` commit: the clock is SET, not advanced.
-
-    Time travel / time skip in-fiction: the story clock jumps to an
-    explicit (day, tick) — any direction, including backwards past the
-    tip's clock. This is not a rewind: HEAD stays at the tip, nothing is
-    restored or abandoned, and the jump is itself a commit the spine can
-    fork/rewind from. A rewound timeline (HEAD behind tip) is refused —
-    jumping would rewrite the abandoned future's clock lineage; rewind
-    forward (or fork) first.
-
-    `tick` wins over `phase` (phase derived from tick); neither given
-    keeps the current tick-of-day. The owner's live snapshot clock is
-    rewritten to the jump target so HUD and prompt agree with the commit.
-    Caller owns the transaction.
-    """
+    """Append a time_jump whose full Chat or Story state matches its clock."""
     import copy as _copy
 
     head = _head_commit(session, timeline)
@@ -1001,68 +1797,78 @@ def append_time_jump(
     world = session.get(World, timeline.world_id)
     cal = resolve_calendar(world)
     if tick is not None:
-        if not isinstance(tick, int) or not 0 <= tick < cal["ticks_per_day"]:
+        if type(tick) is not int or not 0 <= tick < cal["ticks_per_day"]:
             raise ValidationError(f"tick {tick!r} is outside this world's day (0..{cal['ticks_per_day'] - 1})")
         new_tick = tick
-        new_phase = phase_at_tick(cal, new_tick)
     elif phase is not None:
-        new_phase = validate_phase(world, phase)
-        new_tick = tick_of_phase(cal, new_phase)
+        new_tick = tick_of_phase(cal, validate_phase(world, phase))
     else:
-        new_tick = head.clock_tick if head is not None and head.clock_tick is not None else 0
-        new_phase = phase_at_tick(cal, new_tick)
-    # PG INTEGER ceiling (B-6): a huge jump day would overflow clock_day
-    # on insert and put an arbitrary-precision int in the snapshot.
-    # Restored 2026-12-14 (audit B-9: overhaul commit dropped the clamp).
-    new_day = min(int(day), 2_147_483_647) if isinstance(day, int) and day >= 1 else 1
+        current = resolve_moment(session, timeline)["snapshot"].get("world_clock", {})
+        current_tick = current.get("tick") if isinstance(current, dict) else None
+        new_tick = _valid_tick(current_tick, cal)
+        if new_tick is None:
+            new_tick = timeline.start_tick
+    new_phase = phase_at_tick(cal, new_tick)
+    new_day = min(int(day), 2_147_483_647) if type(day) is int and day >= 1 else 1
 
-    owner = (
-        session.get(Chat, timeline.chat_id)
-        if timeline.chat_id
-        else (session.get(Story, timeline.story_id) if timeline.story_id else None)
+    state = _snapshot_copy(resolve_moment(session, timeline)["snapshot"])
+    clock = state.get("world_clock") if isinstance(state.get("world_clock"), dict) else {}
+    clock = _copy.deepcopy(clock)
+    clock["day"] = new_day
+    clock["tick"] = new_tick
+    clock["time_of_day"] = new_phase
+    if location_id is not None:
+        if location_id != clock.get("location_id") and location_label is None:
+            clock.pop("location", None)
+            clock.pop("sub_location", None)
+        clock["location_id"] = location_id
+    if location_label is not None:
+        if location_label.strip().casefold() != str(clock.get("location") or "").strip().casefold():
+            if location_id is None:
+                clock.pop("location_id", None)
+            clock.pop("sub_location", None)
+        clock["location"] = location_label
+    if location_id is not None or location_label is not None:
+        clock.pop("location_needs_linking", None)
+    state["world_clock"] = clock
+    state = _canonicalize_moment_snapshot(
+        session,
+        timeline,
+        world,
+        state,
+        anchor={
+            "clock_day": new_day,
+            "clock_tick": new_tick,
+            "clock_phase": new_phase,
+            "clock_location_id": location_id,
+            "clock_location_label": location_label,
+        },
+        state_is_current=True,
     )
-    snapshot_after = None
-    if owner is not None and timeline.kind == "chat":
-        snap = _copy.deepcopy(getattr(owner, "state_snapshot", None) or {})
-        clock = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
-        clock["day"] = new_day
-        clock["tick"] = new_tick
-        clock["time_of_day"] = new_phase
-        if location_label:
-            clock["location"] = location_label
-        snap["world_clock"] = clock
-        owner.state_snapshot = snap
-        owner.story_time = format_clock_tick(world, new_day, new_tick)
-        if location_label:
-            owner.story_location = location_label
-        session.add(owner)
-        snapshot_after = _copy.deepcopy(snap)
-
+    clock = state["world_clock"]
     return append_commit(
         session,
         timeline,
         kind="time_jump",
-        snapshot_after=snapshot_after,
-        clock_day=new_day,
-        clock_phase=new_phase,
-        clock_tick=new_tick,
-        clock_location_id=location_id,
-        clock_location_label=location_label,
-        summary=summary or f"Time jump to {format_clock_tick(world, new_day, new_tick)}",
+        snapshot_after=state,
+        clock_day=clock["day"],
+        clock_phase=clock["time_of_day"],
+        clock_tick=clock["tick"],
+        clock_location_id=clock.get("location_id"),
+        clock_location_label=clock.get("location"),
+        summary=summary or f"Time jump to {format_clock_tick(world, clock['day'], clock['tick'])}",
         sealed=True,
     )
 
 
 def _extract_lived_state(snapshot: dict | None) -> dict:
     """Normalize chat (flat) and story (nested `state_snapshot`) snapshots into one dict."""
-    import copy as _copy
 
-    if not isinstance(snapshot, dict):
+    if not _has_lived_state(snapshot):
         return {}
     nested = snapshot.get("state_snapshot")
-    if isinstance(nested, dict):
-        return _copy.deepcopy(nested)
-    return _copy.deepcopy(snapshot)
+    lived = nested if isinstance(nested, dict) else snapshot
+    return _snapshot_copy(lived)
 
 
 def build_world_timeline_graph(
@@ -1305,22 +2111,8 @@ def preview_timeline_merge(
     if target_head is None or src_commit is None:
         raise ValidationError("Both source and target timelines must have at least one commit.")
 
-    t_owner = (
-        session.get(Chat, target_timeline.chat_id)
-        if target_timeline.chat_id
-        else (session.get(Story, target_timeline.story_id) if target_timeline.story_id else None)
-    )
-    s_owner = (
-        session.get(Chat, source_timeline.chat_id)
-        if source_timeline.chat_id
-        else (session.get(Story, source_timeline.story_id) if source_timeline.story_id else None)
-    )
-
-    t_commit_snap, _ = snapshot_at(session, target_head)
-    s_commit_snap, _ = snapshot_at(session, src_commit)
-
-    t_state = _extract_lived_state(t_commit_snap or getattr(t_owner, "state_snapshot", None))
-    s_state = _extract_lived_state(s_commit_snap or getattr(s_owner, "state_snapshot", None))
+    t_state = resolve_moment(session, target_timeline, at=target_head)["snapshot"]
+    s_state = resolve_moment(session, source_timeline, at=src_commit)["snapshot"]
 
     merged, diff, conflicts = _reconcile_snapshots(t_state, s_state, strategy=strategy)
     suggested_summary = (
@@ -1351,7 +2143,7 @@ def execute_timeline_merge(
     summary: str | None = None,
     record_canon: bool = True,
 ) -> dict:
-    """Execute a two-parent merge commit into `target_timeline` and update live state."""
+    """Execute a two-parent merge and project its resolved lived snapshot."""
     import copy as _copy
 
     head = _head_commit(session, target_timeline)
@@ -1366,9 +2158,8 @@ def execute_timeline_merge(
         source_commit=source_commit,
         strategy=strategy,
     )
-    merged_state = preview["merged_snapshot"]
+    merged_state = _copy.deepcopy(preview["merged_snapshot"])
     merge_summary = (summary or "").strip() or preview["suggested_summary"]
-
     world = session.get(World, target_timeline.world_id)
     wc = merged_state.get("world_clock") if isinstance(merged_state.get("world_clock"), dict) else {}
     now = datetime.now(timezone.utc)
@@ -1378,7 +2169,7 @@ def execute_timeline_merge(
             "day": wc.get("day", head.clock_day or 1),
             "tick": wc.get("tick", head.clock_tick),
             "time": wc.get("time_of_day", head.clock_phase),
-            "location": wc.get("location", head.clock_location_label),
+            "location": wc.get("location"),
             "event": merge_summary,
             "timestamp": now.isoformat(),
         }
@@ -1386,7 +2177,6 @@ def execute_timeline_merge(
     wc["chronology_log"] = chrono[-50:]
     merged_state["world_clock"] = wc
 
-    # Optional Canon Chronicle entry
     journal_entry_id: str | None = None
     if record_canon and world is not None:
         try:
@@ -1409,22 +2199,26 @@ def execute_timeline_merge(
             session.flush()
             journal_entry_id = entry.id
         except Exception as exc:
-            # The merge still proceeds without the canon journal entry; say
-            # so (B-7) instead of silently reporting a journal-less merge.
-            # Restored 2026-12-14 (audit B-9).
             logger.warning("merge_canon_entry_failed", error=str(exc))
             journal_entry_id = None
 
+    merge_commit = append_commit(
+        session,
+        target_timeline,
+        kind="merge",
+        parent_commit_ids=[preview["target_head_commit_id"], preview["source_commit_id"]],
+        snapshot_after=merged_state,
+        clock_day=wc.get("day") if type(wc.get("day")) is int else head.clock_day,
+        clock_phase=wc.get("time_of_day") or head.clock_phase,
+        clock_tick=wc.get("tick") if type(wc.get("tick")) is int else head.clock_tick,
+        clock_location_id=wc.get("location_id"),
+        clock_location_label=wc.get("location"),
+        summary=merge_summary,
+        journal_entry_id=journal_entry_id,
+        sealed=True,
+    )
     owner_chat = session.get(Chat, target_timeline.chat_id) if target_timeline.chat_id else None
-    owner_story = session.get(Story, target_timeline.story_id) if target_timeline.story_id else None
     if owner_chat is not None:
-        owner_chat.state_snapshot = _copy.deepcopy(merged_state)
-        if wc.get("location"):
-            owner_chat.story_location = wc["location"]
-        if isinstance(wc.get("day"), int) and isinstance(wc.get("tick"), int):
-            owner_chat.story_time = format_clock_tick(world, wc["day"], wc["tick"])
-        owner_chat.updated_at = now
-        session.add(owner_chat)
         try:
             from services.chat_utils import insert_world_state_marker
 
@@ -1435,31 +2229,6 @@ def execute_timeline_merge(
             )
         except Exception as exc:
             logger.warning("merge_world_state_marker_failed", chat_id=owner_chat.id, error=str(exc))
-    elif owner_story is not None:
-        owner_story.state_snapshot = _copy.deepcopy(merged_state)
-        owner_story.updated_at = now
-        session.add(owner_story)
-
-    commit_snapshot = (
-        _copy.deepcopy(merged_state)
-        if owner_chat is not None
-        else {"memory": getattr(owner_story, "memory", None), "state_snapshot": _copy.deepcopy(merged_state)}
-    )
-    merge_commit = append_commit(
-        session,
-        target_timeline,
-        kind="merge",
-        parent_commit_ids=[preview["target_head_commit_id"], preview["source_commit_id"]],
-        snapshot_after=commit_snapshot,
-        clock_day=wc.get("day") if isinstance(wc.get("day"), int) else head.clock_day,
-        clock_phase=wc.get("time_of_day") or head.clock_phase,
-        clock_tick=wc.get("tick") if isinstance(wc.get("tick"), int) else head.clock_tick,
-        clock_location_id=head.clock_location_id,
-        clock_location_label=wc.get("location") or head.clock_location_label,
-        summary=merge_summary,
-        journal_entry_id=journal_entry_id,
-        sealed=True,
-    )
     session.commit()
     return {
         "commit_id": merge_commit.id,

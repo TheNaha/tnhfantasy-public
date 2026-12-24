@@ -26,6 +26,7 @@ from core.entities import (
     Character,
     Chat,
     Location,
+    Lorebook,
     LorebookEntry,
     Message,
     MessageKind,
@@ -33,10 +34,12 @@ from core.entities import (
     Scenario,
     Story,
     StoryChapter,
+    Timeline,
     TimelineCommit,
     WorldEdge,
     World,
 )
+from core.exceptions import WorldConflict
 from infrastructure.logging import get_logger
 from infrastructure.repositories.message_repo import resolve_effective_branch, thread_scope
 from services.chat_utils import insert_world_state_marker
@@ -109,6 +112,17 @@ def _seed_clock_tick(world_id: str | None, time_label: str, session: Session | N
         return None
 
 
+def _crosses_midnight(prior_tick: Any, tick: Any, day_length: int) -> bool:
+    """Late day to early morning, with a shorter forward interval than rollback."""
+    return (
+        type(prior_tick) is int
+        and type(tick) is int
+        and 0 <= prior_tick < day_length
+        and 0 <= tick * 4 < day_length
+        and 2 * (prior_tick - tick) > day_length
+    )
+
+
 def _resolve_monotonic_clock(
     cal: Dict[str, Any],
     *,
@@ -143,17 +157,9 @@ def _resolve_monotonic_clock(
     ticks_per_day = cal["ticks_per_day"]
     prior_valid = isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
     if explicit_tick is not None:
-        # Only treat an earlier explicit tick as a midnight wrap when crossing
-        # from the late band (>= 75% of day, e.g. 18:00+) into the early band
-        # (< 25% of day, e.g. < 06:00). A slightly earlier tick in the same
-        # phase (e.g. 12:52 arriving after 13:02 from a concurrent Statekeeper)
-        # is a stale regression, NOT a +24 hour day jump.
+        # A slightly earlier clock is a stale regression, not a new day.
         if prior_valid and new_day == prior_day and explicit_tick < prior_tick:
-            is_midnight_wrap = (
-                prior_tick >= int(ticks_per_day * 0.75)
-                and 0 <= explicit_tick < int(ticks_per_day * 0.25)
-            )
-            if is_midnight_wrap:
+            if _crosses_midnight(prior_tick, explicit_tick, ticks_per_day):
                 new_day = prior_day + 1
             else:
                 logger.warning(
@@ -797,6 +803,11 @@ def build_state_updater_prompt(
     recent_lines: List[str],
     triggered_gates: List[str],
     available_expressions: Optional[List[str]] = None,
+    elapsed_ticks: int | None = None,
+    bound_mode: bool = False,
+    cutaway_mode: bool = False,
+    cutaway_character_ids: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> str:
     """Build a focused JSON-only delta extraction prompt for the `util` model."""
     gates = list(triggered_gates or UPDATER_GATE_KEYS)
@@ -805,6 +816,23 @@ def build_state_updater_prompt(
         allowed = set(ALWAYS_ALLOWED_UPDATER_FIELDS)
         for fields in GATE_FIELD_MAP.values():
             allowed.update(fields)
+    else:
+        allowed = set(allowed)
+    if bound_mode:
+        allowed -= {"story_location", "story_time", "clock_day_delta", "clock_tick", "chronology_event"}
+        if cutaway_mode:
+            allowed &= {
+                "npc_whereabouts",
+                "location_states",
+                "weather",
+                "consequence_threads",
+                "npc_plans",
+                "object_operations",
+            }
+    if cutaway_mode:
+        allowed.discard("scene_summary")
+        allowed.discard("new_lore")
+        allowed.discard("new_memories")
 
     schema_lines: List[str] = []
 
@@ -838,12 +866,24 @@ def build_state_updater_prompt(
         schema_lines.append(
             f'  "physical_condition": "current physical status, injuries, or fatigue of {character_name} or player if changed, else null"'
         )
-    if "inventory_add" in allowed:
+    if "inventory_add" in allowed and not bound_mode:
         schema_lines.append(
             '  "inventory_add": ["newly acquired, carried, or explicitly produced key item names"],\n'
             '  "inventory_remove": ["consumed/dropped/given-away item names"]'
         )
-    if "story_time" in allowed:
+    if "object_operations" in allowed:
+        schema_lines.append(
+            '  "object_operations": [{"action": "inspect|take|drop|give|break|repair|tell|arrive|leave|change_place|open_thread|resolve_thread|set_relationship", "actor_id": "persona or an exact registered character ID", "object_id": "exact current object ID when required", "target_id": "exact registered character ID when required", "thread_id": "exact known thread ID when required", "location_id": "exact adopted place ID when required", "value": "the validated operation-specific record when required"}]'
+        )
+    if "scene_character_ids" in allowed:
+        schema_lines.append(
+            '  "scene_character_ids": ["exact IDs of people or agentive entities confirmed physically present in the foreground; never add a nearby or scheduled actor"]'
+        )
+    if "npc_plans" in allowed:
+        schema_lines.append(
+            '  "npc_plans": [{"id": "stable plan ID", "actor_id": "registered person or agentive entity ID", "goal": "motivated intention", "location_id": "adopted place ID", "due_day": 1, "due_tick": 600, "action": "visit|meet|give|repair|tell|attempt", "object_id": "optional exact object ID", "target_id": "optional character ID", "thread_id": "optional known thread ID", "status": "pending"}]'
+        )
+    if "story_time" in allowed and not bound_mode:
         schema_lines.append(
             '  "story_time": "updated time-of-day or date matching the current calendar (do NOT jump phases merely from a figure of speech like \'minutes to midday\'), else null",\n'
             '  "clock_day_delta": "integer days elapsed (0 if same day, 1 if next day, etc.)",\n'
@@ -915,8 +955,8 @@ def build_state_updater_prompt(
             '  "social_status": "reputation, faction standing, or public social status changes if changed, else null"'
         )
 
-    # Always include scene summary for coherent narrative anchoring
-    schema_lines.append('  "scene_summary": "1-2 sentence factual summary of the current scene state"')
+    if not cutaway_mode:
+        schema_lines.append('  "scene_summary": "1-2 sentence factual summary of the current foreground scene"')
 
     schema_block = "{\n" + ",\n".join(schema_lines) + "\n}"
 
@@ -935,10 +975,21 @@ def build_state_updater_prompt(
             "field alone. A field is not listed because it did not change."
         )
 
+    statekeeper_catalog = (
+        state_snapshot.get("_statekeeper_catalog")
+        if isinstance(state_snapshot.get("_statekeeper_catalog"), dict)
+        else {}
+    )
     current_state_summary = {
+        "world_clock": state_snapshot.get("world_clock") or {},
         "story_location": current_location,
         "story_time": current_time,
         "weather": state_snapshot.get("weather"),
+        "scene_character_ids": state_snapshot.get("scene_character_ids") or [],
+        "objects": state_snapshot.get("objects") or [],
+        "npc_plans": state_snapshot.get("npc_plans") or [],
+        "registered_actors": statekeeper_catalog.get("actors") or [],
+        "registered_places": statekeeper_catalog.get("places") or [],
         "emotional_tone": state_snapshot.get("emotional_tone"),
         "character_mood": state_snapshot.get("character_mood"),
         "current_activity": state_snapshot.get("current_activity"),
@@ -955,9 +1006,26 @@ def build_state_updater_prompt(
         "scene_summary": state_snapshot.get("scene_summary"),
     }
 
+    bound_note = ""
+    if bound_mode:
+        bound_note = (
+            "\nThis output is bound to one already-written passage. Do not change the persona's location, "
+            "inventory, clock phase, day, or tick by returning display strings. The reducer owns those facts. "
+            f"The reply already charged {max(0, elapsed_ticks or 0)} ticks; any clock_minutes_delta is a total estimate, "
+            "and only time beyond that amount can be advanced. Use exact registered IDs for every physical effect."
+        )
+    if cutaway_mode:
+        bound_note += (
+            "\nThis is a private Meanwhile. The persona is absent. Use only the attending actor IDs "
+            f"{cutaway_character_ids or []} at {cutaway_location_label or 'the selected place'}. "
+            "Never change foreground company, mood, inventory, skills, weather, location, or scene summary. "
+            "Only propose validated off-screen whereabouts, local place conditions, plans, consequences, "
+            "and physical operations for those attending actors. Do not disclose hidden details beyond them."
+        )
+
     return (
         "You are the World Vault Statekeeper (Updater). Read the current state and the recent "
-        "conversation transcript, then extract ONLY factual updates that occurred.\n" + fired_note + "\n"
+        "conversation transcript, then extract ONLY factual updates that occurred.\n" + fired_note + bound_note + "\n"
         "Respond with ONLY a valid JSON object matching this exact schema (no markdown fences, no commentary):\n"
         f"{schema_block}\n\n"
         f"Current State:\n{json.dumps(current_state_summary, ensure_ascii=False)}\n\n"
@@ -1086,7 +1154,199 @@ def _resolve_updater_agent_prompt(
     return f"{rendered.strip()}{gate_note}\n\nOutput valid JSON only.", resolved.sampler_overrides()
 
 
-def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[str], branch_id: Optional[str]):
+def _capture_statekeeper_binding(session, owner, *, commit_id, play_origin, branch_id, allowed_kinds):
+    """Keep a delayed extractor on the exact turn that produced its prompt."""
+    from services import timeline_service as ts
+    from services.play_guard import capture_origin, matches_origin
+
+    timeline = (
+        ts.timeline_for_chat(session, owner) if isinstance(owner, Chat) else ts.timeline_for_story(session, owner)
+    )
+    if timeline is None:
+        return (commit_id, None, None) if play_origin is None else (None, None, None)
+    head = ts.head_commit(session, timeline)
+    if head is None:
+        return None, None, None
+    if commit_id is None:
+        if head.kind not in allowed_kinds:
+            return None, None, None
+        commit_id = head.id
+    if head.id != commit_id or head.kind not in allowed_kinds:
+        return None, None, None
+    branch = branch_id or getattr(owner, "active_branch_id", None)
+    if play_origin is None:
+        play_origin = capture_origin(session, owner, branch)
+    if (
+        play_origin is None
+        or play_origin.get("timeline_id") != timeline.id
+        or play_origin.get("head_commit_id") != commit_id
+        or play_origin.get("branch_id") != branch
+        or not matches_origin(session, play_origin)
+    ):
+        return None, None, None
+    return commit_id, play_origin, timeline
+
+
+def _statekeeper_cutaway_scope(
+    session, owner, *, commit_id, timeline, requested, legacy_names=None, legacy_location=None
+):
+    """Resolve meanwhile participants from the bound server-stamped passage."""
+    if timeline is None:
+        return bool(requested), [], None, list(legacy_names or []), legacy_location, True
+    commit = session.get(TimelineCommit, commit_id) if commit_id else None
+    if commit is None or commit.timeline_id != timeline.id:
+        return False, [], None, [], None, False
+    if isinstance(owner, Chat):
+        source = session.get(Message, commit.message_id) if commit.message_id else None
+        metadata = source.message_metadata if source and isinstance(source.message_metadata, dict) else {}
+    else:
+        from core.entities import StoryBeat
+
+        source = session.get(StoryBeat, commit.beat_id) if commit.beat_id else None
+        metadata = source.extra if source and isinstance(source.extra, dict) else {}
+    cutaway = bool(metadata.get("is_cutaway") or metadata.get("visibility") == "offscreen_cutaway")
+    if requested and not cutaway or cutaway and source is None:
+        return cutaway, [], None, [], None, False
+    if not cutaway:
+        return False, [], None, [], None, True
+
+    from services import timeline_service as ts
+    from services.world_architect.additions import scene_catalog
+
+    moment = ts.resolve_moment(session, timeline)
+    if not isinstance(moment.get("snapshot"), dict):
+        return True, [], None, [], None, False
+    catalog = scene_catalog(session, timeline.world_id, moment["snapshot"])
+    raw_ids = metadata.get("cutaway_character_ids")
+    if not isinstance(raw_ids, list) or any(not isinstance(value, str) for value in raw_ids):
+        return True, [], None, [], None, False
+    character_ids: list[str] = []
+    for actor_id in raw_ids:
+        actor = catalog.get("characters", {}).get(actor_id)
+        if actor is None or getattr(actor, "presence_kind", None) not in (None, "person", "entity"):
+            return True, [], None, [], None, False
+        if actor_id not in character_ids:
+            character_ids.append(actor_id)
+    raw_location_id = metadata.get("cutaway_location_id")
+    location_id = raw_location_id if isinstance(raw_location_id, str) else None
+    if raw_location_id and location_id not in catalog.get("locations", {}):
+        return True, [], None, [], None, False
+    location_label = catalog["locations"][location_id].name if location_id else None
+    names = [catalog["characters"][actor_id].name for actor_id in character_ids]
+    return True, character_ids, location_id, names, location_label, True
+
+
+def _statekeeper_prompt_snapshot(
+    session, owner, timeline, *, character_id, cutaway_ids, cutaway_location_id, cutaway_location_label, cutaway
+):
+    raw = snapshot_copy(getattr(owner, "state_snapshot", None))
+    if timeline is None:
+        return raw
+
+    from services import timeline_service as ts
+    from services.world_architect.additions import scene_catalog
+    from services.world_knowledge import allows, thread_audience, visible_snapshot
+
+    moment = ts.resolve_moment(session, timeline)
+    if not isinstance(moment.get("snapshot"), dict):
+        return {}
+    raw = snapshot_copy(moment["snapshot"])
+    catalog = scene_catalog(session, timeline.world_id, raw)
+    if cutaway:
+        if cutaway_location_id:
+            raw_clock = dict(raw.get("world_clock") or {})
+            raw_clock.update(location_id=cutaway_location_id, location=cutaway_location_label)
+            raw["world_clock"] = raw_clock
+        raw["scene_character_ids"] = list(cutaway_ids)
+        views = [visible_snapshot(raw, viewer=f"character:{actor_id}", catalog=catalog) for actor_id in cutaway_ids]
+        if views:
+            safe = copy.deepcopy(views[0])
+            for key in list(safe):
+                if any(view.get(key) != safe[key] for view in views[1:]):
+                    safe.pop(key, None)
+        else:
+            wc = raw.get("world_clock") or {}
+            safe = {"world_clock": {key: wc[key] for key in ("day", "tick", "time_of_day") if key in wc}}
+        safe["world_clock"] = {
+            key: value for key, value in (raw.get("world_clock") or {}).items() if key in ("day", "tick", "time_of_day")
+        }
+        if cutaway_location_id:
+            safe["world_clock"].update(location_id=cutaway_location_id, location=cutaway_location_label)
+        safe["scene_character_ids"] = list(cutaway_ids)
+        safe["objects"] = [
+            item
+            for item in raw.get("objects", [])
+            if isinstance(item, dict)
+            and (
+                item.get("holder") == f"location:{cutaway_location_id}"
+                or any(item.get("holder") == f"character:{actor_id}" for actor_id in cutaway_ids)
+            )
+        ]
+        safe["npc_plans"] = [
+            plan
+            for plan in raw.get("npc_plans", [])
+            if isinstance(plan, dict) and len(cutaway_ids) == 1 and plan.get("actor_id") == cutaway_ids[0]
+        ]
+        safe["consequence_threads"] = [
+            thread
+            for thread in raw.get("consequence_threads", [])
+            if isinstance(thread, dict)
+            and cutaway_ids
+            and all(allows(thread_audience(thread, catalog), f"character:{actor_id}") for actor_id in cutaway_ids)
+        ]
+        for field in (
+            "weather",
+            "character_mood",
+            "character_expression",
+            "current_activity",
+            "character_outfit",
+            "physical_condition",
+            "emotional_tone",
+            "relationship_status",
+            "scene_summary",
+            "inventory",
+            "user_skills",
+        ):
+            safe.pop(field, None)
+        actor_rows = [{"id": actor_id, "name": catalog["characters"][actor_id].name} for actor_id in cutaway_ids]
+        place_rows = [{"id": cutaway_location_id, "name": cutaway_location_label}] if cutaway_location_id else []
+    else:
+        safe = visible_snapshot(raw, viewer="persona", catalog=catalog)
+        current_location_id = (raw.get("world_clock") or {}).get("location_id")
+        place_ids = {current_location_id} if current_location_id in catalog.get("locations", {}) else set()
+        for edge in (catalog.get("edges") or {}).values():
+            if (
+                getattr(edge, "source_entity_type", None) == "location"
+                and edge.source_entity_id == current_location_id
+                and getattr(edge, "target_entity_type", None) == "location"
+                and edge.target_entity_id in catalog.get("locations", {})
+            ):
+                place_ids.add(edge.target_entity_id)
+        actor_ids = list(dict.fromkeys([*(raw.get("scene_character_ids") or []), character_id]))
+        actor_rows = [
+            {"id": actor_id, "name": catalog["characters"][actor_id].name}
+            for actor_id in actor_ids
+            if actor_id in catalog.get("characters", {})
+            and getattr(catalog["characters"][actor_id], "presence_kind", None) in (None, "person", "entity")
+            and getattr(catalog["characters"][actor_id], "binding_scope", None) != "user"
+        ]
+        place_rows = [{"id": location_id, "name": catalog["locations"][location_id].name} for location_id in place_ids]
+    safe["_statekeeper_catalog"] = {"actors": actor_rows, "places": place_rows}
+    return safe
+
+
+def _updater_read_phase(
+    session: Session,
+    chat_id: str,
+    character_id: Optional[str],
+    branch_id: Optional[str],
+    *,
+    commit_id: str | None = None,
+    play_origin: dict | None = None,
+    cutaway_mode: bool = False,
+    cutaway_character_ids: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
+):
     """Sync read phase of `enqueue_state_updater_if_needed` (runs via run_db).
 
     Returns `(chat, character, char_name, user_name, recent_lines)` or `None`
@@ -1106,6 +1366,54 @@ def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[s
             select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at.desc()).limit(10)
         ).all()
     )
+    if play_origin is not None:
+        from services import timeline_service as ts
+        from services.play_guard import matches_origin
+
+        if not matches_origin(session, play_origin):
+            return None
+        bound_id = commit_id or play_origin.get("head_commit_id")
+        source_commit = session.get(TimelineCommit, bound_id) if bound_id else None
+        source_timeline = session.get(Timeline, source_commit.timeline_id) if source_commit is not None else None
+        source_head = ts.head_commit(session, source_timeline) if source_timeline is not None else None
+        if (
+            source_commit is None
+            or source_timeline is None
+            or source_head is None
+            or source_commit.timeline_id != play_origin.get("timeline_id")
+            or source_commit.id != play_origin.get("head_commit_id")
+            or source_commit.id != source_head.id
+        ):
+            return None
+        source_message = session.get(Message, source_commit.message_id) if source_commit.message_id else None
+        if source_message is None:
+            return None
+        source_meta = source_message.message_metadata if isinstance(source_message.message_metadata, dict) else {}
+        if (
+            source_meta.get("needs_review")
+            or source_meta.get("rejected")
+            or source_meta.get("world_disposition") in ("superseded", "needs_review")
+        ):
+            return None
+        cutaway_mode = bool(source_meta.get("is_cutaway") or source_meta.get("visibility") == "offscreen_cutaway")
+        upper = (source_message.created_at, source_message.id)
+        recent_msgs = [msg for msg in recent_msgs if (msg.created_at, msg.id) <= upper]
+        if all(msg.id != source_message.id for msg in recent_msgs):
+            recent_msgs.append(source_message)
+        if cutaway_mode:
+            recent_msgs = [source_message]
+        else:
+            from services.world_knowledge import visible_messages
+
+            recent_msgs = visible_messages(recent_msgs, viewer="persona")
+    if play_origin is None:
+        if cutaway_mode:
+            # A legacy unbound cutaway has no source token to establish which
+            # private passage or attendees the extractor is allowed to use.
+            return None
+        from services.world_knowledge import visible_messages
+
+        recent_msgs = visible_messages(recent_msgs, viewer="persona")
     if not recent_msgs:
         return None
 
@@ -1120,10 +1428,10 @@ def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[s
         if not content:
             continue
         if meta.get("is_cutaway") or meta.get("visibility") == "offscreen_cutaway":
-            cut_loc = meta.get("cutaway_location_label") or "elsewhere"
+            cut_loc = cutaway_location_label or "elsewhere"
+            attendees = ", ".join(cutaway_character_ids or []) or "no identified attendees"
             recent_lines.append(
-                f"[OFF-SCREEN CUTAWAY at {cut_loc} — {user_name} and on-scene characters are NOT here; "
-                f"DO NOT update story_location, outfit, or inventory from this passage]: {content}"
+                f"[PRIVATE OFF-SCREEN CUTAWAY at {cut_loc}; attendees={attendees}; the persona is absent]: {content}"
             )
             continue
         speaker = user_name if msg.role == MessageRole.USER else char_name
@@ -1147,62 +1455,127 @@ async def enqueue_state_updater_if_needed(
     cutaway_mode: bool = False,
     cutaway_character_names: Optional[List[str]] = None,
     cutaway_location_label: Optional[str] = None,
+    commit_id: Optional[str] = None,
+    play_origin: dict | None = None,
+    elapsed_ticks: int | None = None,
 ) -> Optional[str]:
-    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
-
-    `branch_id` scopes the transcript to the thread the turn belongs to. The
-    read used to have no branch predicate at all, so on a forked chat the
-    Statekeeper was shown every branch's copy of the conversation interleaved
-    and wrote state deltas for a thread that never happened.
-    """
-    if not force and not decision.should_run_updater:
-        return None
-
-    # Read phase offloaded (2026-12-10 B-40b): this function is awaited from
-    # async routes (evaluate, pipeline stages) and its session.get/exec
-    # reads blocked the event loop. The prompt build below is pure
-    # computation over the returned primitives.
+    """Enqueue a background `state_updater` LLM job bound to its source moment."""
     from infrastructure.db_executor import run_db
 
-    read = await run_db(_updater_read_phase, session, chat_id, character_id, branch_id)
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        return None
+    _commit_id, play_origin, timeline = _capture_statekeeper_binding(
+        session,
+        chat,
+        commit_id=commit_id,
+        play_origin=play_origin,
+        branch_id=branch_id,
+        allowed_kinds=("chat_turn", "prose_beat", "cutaway_beat"),
+    )
+    if getattr(chat, "timeline_id", None) and _commit_id is None:
+        return None
+    cutaway_mode, cutaway_ids, cutaway_location_id, cutaway_names, cutaway_label, scope_ok = _statekeeper_cutaway_scope(
+        session,
+        chat,
+        commit_id=_commit_id,
+        timeline=timeline,
+        requested=cutaway_mode,
+        legacy_names=cutaway_character_names,
+        legacy_location=cutaway_location_label,
+    )
+    if not scope_ok:
+        return None
+    if cutaway_mode:
+        force = True
+        pending_chain = None
+        cutaway_character_names = cutaway_names
+        cutaway_location_label = cutaway_label
+    elif not force and not decision.should_run_updater:
+        return None
+
+    from functools import partial
+
+    read = await run_db(
+        partial(
+            _updater_read_phase,
+            session,
+            chat_id,
+            character_id,
+            branch_id,
+            commit_id=_commit_id,
+            play_origin=play_origin,
+            cutaway_mode=cutaway_mode,
+            cutaway_character_ids=cutaway_ids,
+            cutaway_location_label=cutaway_location_label,
+        )
+    )
     if read is None:
         return None
     chat, character, char_name, user_name, recent_lines = read
-    # Bind the Statekeeper job to the turn commit finalisation just appended
-    # (it runs before the Director pipeline, so HEAD is this turn's open
-    # chat_turn). Without the id the seal step sealed whatever HEAD happened
-    # to be when the job landed — with a fast second turn that was the NEXT
-    # turn's commit, leaving this one open (snapshot_after kept, never
-    # sealed) forever.
-    _commit_id: Optional[str] = None
-    try:
-        from services import timeline_service as _ts_bind
+    if timeline is not None:
+        from services import timeline_service as _ts_prompt
+        from services.world_architect.additions import scene_catalog
 
-        _tl_bind = _ts_bind.timeline_for_chat(session, chat)
-        if _tl_bind is not None:
-            _head_bind = _ts_bind.head_commit(session, _tl_bind)
-            if _head_bind is not None and _head_bind.kind in ("chat_turn", "prose_beat", "cutaway_beat"):
-                _commit_id = _head_bind.id
-    except Exception as _bind_exc:
-        logger.warning("state_updater_commit_bind_failed", chat_id=chat_id, error=str(_bind_exc))
-
+        _prompt_moment = _ts_prompt.resolve_moment(session, timeline)
+        if not isinstance(_prompt_moment.get("snapshot"), dict):
+            return None
+        _prompt_catalog = scene_catalog(session, timeline.world_id, _prompt_moment["snapshot"])
+        _prompt_character_id = character_id or chat.character_id
+        if cutaway_mode:
+            char_name = cutaway_character_names[0] if cutaway_character_names else "Off-screen cast"
+            character = None
+        elif _prompt_character_id:
+            _prompt_character = _prompt_catalog.get("characters", {}).get(_prompt_character_id)
+            if _prompt_character is None:
+                return None
+            if (
+                getattr(_prompt_character, "presence_kind", None) not in (None, "person", "entity")
+                or getattr(_prompt_character, "binding_scope", None) == "user"
+            ):
+                character = None
+                char_name = "Character"
+            else:
+                character = _prompt_character
+                char_name = _prompt_character.name
+    state_snapshot = _statekeeper_prompt_snapshot(
+        session,
+        chat,
+        timeline,
+        character_id=character_id,
+        cutaway_ids=cutaway_ids,
+        cutaway_location_id=cutaway_location_id,
+        cutaway_location_label=cutaway_location_label,
+        cutaway=cutaway_mode,
+    )
+    clock = coerce_dict(state_snapshot.get("world_clock"))
+    current_location = cutaway_location_label if cutaway_mode else clock.get("location") or chat.story_location
+    current_time = clock.get("time_of_day") or chat.story_time
     triggered = list(decision.triggered_gates) if decision.triggered_gates else list(UPDATER_GATE_KEYS)
     prompt = build_state_updater_prompt(
         character_name=char_name,
         user_name=user_name,
-        current_location=chat.story_location,
-        current_time=chat.story_time,
-        state_snapshot=dict(chat.state_snapshot or {}),
+        current_location=current_location,
+        current_time=current_time,
+        state_snapshot=state_snapshot,
         recent_lines=recent_lines,
         triggered_gates=triggered,
         available_expressions=list((getattr(character, "expressions", None) or {}).keys()) if character else None,
+        elapsed_ticks=elapsed_ticks,
+        bound_mode=play_origin is not None,
+        cutaway_mode=cutaway_mode,
+        cutaway_character_ids=cutaway_ids,
+        cutaway_location_label=cutaway_location_label,
     )
 
+    prompt_chat = copy.copy(chat)
+    prompt_chat.story_location = current_location
+    prompt_chat.story_time = current_time
     system_prompt, samplers = _resolve_updater_agent_prompt(
         session,
         char_name=char_name,
         user_name=user_name,
-        chat=chat,
+        chat=prompt_chat,
         triggered_gates=triggered,
     )
 
@@ -1233,19 +1606,23 @@ async def enqueue_state_updater_if_needed(
         #
         # The extraction settings win over the agent's own sampling: a
         # Statekeeper that runs at a creative temperature produces prose where
-        # the schema wants JSON. The agent's overrides fill in whatever the
-        # extraction settings do not pin, so a variant can still set, say, a
-        # repetition penalty without taking the temperature with it.
+        # the schema wants JSON. Keep the established extractor token ceiling;
+        # agent overrides fill in the remaining sampling settings.
         samplers={
             **samplers,
             "temperature": 0.2,
+            "max_output_tokens": 600,
         },
         background=True,
         response_format=STATE_UPDATER_SCHEMA,
         extra_metadata={
             "commit_id": _commit_id,
             "triggered_gates": triggered,
+            **({"play_origin": play_origin} if play_origin is not None else {}),
+            **({"elapsed_ticks": elapsed_ticks} if elapsed_ticks is not None else {}),
             **({"cutaway_mode": True} if cutaway_mode else {}),
+            **({"cutaway_character_ids": list(cutaway_ids)} if cutaway_mode else {}),
+            **({"cutaway_location_id": cutaway_location_id} if cutaway_mode and cutaway_location_id else {}),
             **({"cutaway_character_names": list(cutaway_character_names)} if cutaway_character_names else {}),
             **({"cutaway_location_label": cutaway_location_label} if cutaway_location_label else {}),
             **({"pending_chain": pending_chain} if pending_chain else {}),
@@ -1253,6 +1630,11 @@ async def enqueue_state_updater_if_needed(
     )
 
     try:
+        if play_origin is not None:
+            from services.play_guard import matches_origin
+
+            if not matches_origin(session, play_origin):
+                return None
         job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         from services.job_queue import queue_manager
 
@@ -1301,6 +1683,8 @@ def apply_updater_result(
     cutaway_mode: bool = False,
     cutaway_character_names: Optional[List[str]] = None,
     cutaway_location_label: Optional[str] = None,
+    play_origin: dict | None = None,
+    elapsed_ticks: int | None = None,
 ) -> Dict[str, Any]:
     """Apply the Statekeeper's deltas, rolling the session back if anything raises.
 
@@ -1328,6 +1712,8 @@ def apply_updater_result(
             cutaway_mode=cutaway_mode,
             cutaway_character_names=cutaway_character_names,
             cutaway_location_label=cutaway_location_label,
+            play_origin=play_origin,
+            elapsed_ticks=elapsed_ticks,
         )
     except Exception:
         try:
@@ -1347,7 +1733,14 @@ _JOURNAL_CONSEQUENTIAL_KEYS = (
 )
 
 
-def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: Dict[str, Any]) -> str | None:
+def record_consequence_journal(
+    session,
+    chat,
+    deltas: Dict[str, Any],
+    snapshot: Dict[str, Any],
+    *,
+    transactional: bool = False,
+) -> str | None:
     """Append one turn's consequential deltas to the world's Canon Chronicle.
 
     The statekeeper's deltas otherwise only overwrite `state_snapshot` — the
@@ -1359,6 +1752,7 @@ def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: 
     when nothing was journalled (disabled, no consequential keys, or failure).
     Never raises: the caller must not lose the turn to a journal failure.
     """
+    nested = None
     try:
         if not coerce_dict(chat.state_snapshot).get("consequence_journal_enabled", True):
             return None
@@ -1376,7 +1770,17 @@ def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: 
         world = session.get(World, world_id)
         if world is None:
             return None
-        canon_book = ensure_canon_book(session, world)
+        if transactional:
+            canon_book = session.exec(
+                select(Lorebook).where(
+                    Lorebook.world_id == world.id,
+                    Lorebook.name == f"{world.name} — Canon Chronicle",
+                )
+            ).first()
+            if canon_book is None:
+                return None
+        else:
+            canon_book = ensure_canon_book(session, world)
 
         clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
         day = clock.get("day")
@@ -1416,6 +1820,8 @@ def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: 
         _tl_id = getattr(chat, "timeline_id", None)
         _tl_seq = current_head_seq(session, _tl_id)
         now = datetime.now(timezone.utc)
+        if transactional:
+            nested = session.begin_nested()
         entry = LorebookEntry(
             lorebook_id=canon_book.id,
             keys=keys,
@@ -1430,11 +1836,18 @@ def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: 
             updated_at=now,
         )
         session.add(entry)
-        session.commit()
+        session.flush()
+        if transactional:
+            nested.commit()
+        else:
+            session.commit()
         return entry.id
     except Exception as exc:
         try:
-            session.rollback()
+            if nested is not None:
+                nested.rollback()
+            else:
+                session.rollback()
         except Exception:
             pass
         logger.warning("consequence_journal_failed", chat_id=getattr(chat, "id", None), error=str(exc))
@@ -1452,26 +1865,116 @@ def _apply_updater_result(
     cutaway_mode: bool = False,
     cutaway_character_names: Optional[List[str]] = None,
     cutaway_location_label: Optional[str] = None,
+    play_origin: dict | None = None,
+    elapsed_ticks: int | None = None,
 ) -> Dict[str, Any]:
     """Apply parsed Statekeeper JSON deltas to `Chat`, `CharacterMemory`, and `LorebookEntry`."""
     deltas = parse_updater_json(raw_text)
-    if not deltas:
-        return {"applied": False, "reason": "empty_or_invalid_json"}
-
     chat = session.get(Chat, chat_id)
     if not chat:
         return {"applied": False, "reason": "chat_not_found"}
+    if not deltas and play_origin is None:
+        return {"applied": False, "reason": "empty_or_invalid_json"}
 
     now = datetime.now(timezone.utc)
-    snapshot = snapshot_copy(chat.state_snapshot)
     world_updates: Dict[str, Any] = {}
     applied_fields: List[str] = []
+    bound = None
+    staged_origin = None
+    if play_origin is not None:
+        from services.statekeeper_effects import (
+            mark_needs_review_for_bound,
+            prepare_bound_update,
+            seal_superseded_commit,
+        )
+
+        bound, rejected = prepare_bound_update(
+            session,
+            chat,
+            parsed_deltas=deltas,
+            triggered_gates=triggered_gates,
+            commit_id=commit_id,
+            play_origin=play_origin,
+            elapsed_ticks=elapsed_ticks,
+            character_id=character_id,
+            cutaway_mode=cutaway_mode,
+        )
+        if rejected is not None:
+            source_commit_id = commit_id or play_origin.get("head_commit_id")
+            if rejected.get("world_disposition") == "superseded":
+                seal_superseded_commit(session, source_commit_id, chat.timeline_id)
+            elif rejected.get("world_disposition") == "needs_review":
+                mark_needs_review_for_bound(session, chat, source_commit_id)
+            session.flush()
+            return rejected
+        if bound is None:
+            return {"applied": False, "world_disposition": "superseded"}
+        if not deltas:
+            return {"applied": False, "reason": "empty_or_invalid_json"}
+        if (
+            bound.snapshot == bound.initial_snapshot
+            and not bound.events
+            and bound.extra_ticks == 0
+            and not bound.deltas
+        ):
+            if bound.commit.sealed_at is None:
+                from services import timeline_service as _ts_noop
+
+                _wc_noop = coerce_dict(bound.initial_snapshot.get("world_clock"))
+                _ts_noop.seal_commit(
+                    session,
+                    bound.commit,
+                    snapshot_after=copy.deepcopy(bound.initial_snapshot),
+                    clock_day=_wc_noop.get("day") if type(_wc_noop.get("day")) is int else None,
+                    clock_phase=_wc_noop.get("time_of_day"),
+                    clock_tick=_wc_noop.get("tick") if type(_wc_noop.get("tick")) is int else None,
+                    clock_location_id=_wc_noop.get("location_id"),
+                    clock_location_label=_wc_noop.get("location"),
+                )
+            session.flush()
+            return {"applied": False, "reason": "no_changes", "play_origin": bound.origin}
+        try:
+            from services.play_guard import claim_output, play_origin as _play_origin
+
+            claim_output(session, bound.timeline, bound.origin)
+            staged_origin = _play_origin(bound.timeline, bound.branch_id)
+        except WorldConflict:
+            _stale_timeline_id = bound.timeline.id
+            session.rollback()
+            seal_superseded_commit(session, commit_id or play_origin.get("head_commit_id"), _stale_timeline_id)
+            session.flush()
+            return {"applied": False, "world_disposition": "superseded"}
+        deltas = bound.deltas
+        cutaway_mode = bound.cutaway
+        cutaway_character_names = [
+            bound.catalog["characters"][actor_id].name
+            for actor_id in bound.cutaway_character_ids
+            if actor_id in bound.catalog.get("characters", {})
+        ]
+        cutaway_location = bound.catalog.get("locations", {}).get(bound.cutaway_location_id)
+        cutaway_location_label = cutaway_location.name if cutaway_location is not None else None
+        snapshot = copy.deepcopy(bound.snapshot)
+        _bound_clock = coerce_dict(snapshot.get("world_clock"))
+        _old_story_time = chat.story_time
+        if isinstance(_bound_clock.get("time_of_day"), str):
+            chat.story_time = _bound_clock["time_of_day"]
+            if chat.story_time != _old_story_time:
+                world_updates["time"] = chat.story_time
+                applied_fields.append("clock_minutes_delta")
+        if isinstance(_bound_clock.get("location"), str):
+            chat.story_location = _bound_clock["location"]
+        if isinstance(_bound_clock.get("location_id"), str):
+            chat.location_id = _bound_clock["location_id"]
+        if bound.events:
+            applied_fields.append("world_events")
+    else:
+        snapshot = snapshot_copy(chat.state_snapshot)
 
     # Gate enforcement: a gate that did not fire may not mutate its fields.
     allowed_fields = allowed_updater_fields(triggered_gates, snapshot.get("director_mode"))
-    dropped_keys: List[str] = []
+    dropped_keys: List[str] = list(bound.dropped_keys) if bound is not None else []
     if allowed_fields is not None:
-        dropped_keys = sorted(key for key in deltas if key not in allowed_fields)
+        dropped_keys = sorted(set(dropped_keys) | {key for key in deltas if key not in allowed_fields})
         if dropped_keys:
             logger.info(
                 "state_updater_dropped_ungated_fields",
@@ -1481,19 +1984,55 @@ def _apply_updater_result(
             )
             deltas = {key: value for key, value in deltas.items() if key in allowed_fields}
 
-    # Cutaway state lock: off-screen scenes may advance world clock, weather,
-    # consequence threads, off-screen NPC whereabouts, and memories, but MUST NOT
-    # teleport {{user}} or overwrite {{user}}'s personal outfit/inventory/skills.
-    if cutaway_mode:
-        _cutaway_locked = {
-            "story_location",
-            "character_outfit",
-            "inventory",
-            "inventory_add",
-            "inventory_remove",
-            "user_skills_add",
-        }
-        deltas = {k: v for k, v in deltas.items() if k not in _cutaway_locked}
+    # Cutaways have a positive allowlist. Bound output has already passed the
+    # revision-aware reducer; this also keeps unbound legacy calls from writing
+    # foreground state, shared knowledge, or the player's inventory.
+    if cutaway_mode and bound is None:
+        allowed_cutaway = {"npc_whereabouts", "location_states", "weather", "consequence_threads"}
+        deltas = {key: value for key, value in deltas.items() if key in allowed_cutaway}
+        cut_names = {str(name).strip().casefold() for name in (cutaway_character_names or []) if str(name).strip()}
+        raw_whereabouts = deltas.get("npc_whereabouts")
+        if isinstance(raw_whereabouts, dict):
+            scoped_whereabouts = {}
+            for name, value in raw_whereabouts.items():
+                if str(name).strip().casefold() not in cut_names:
+                    continue
+                location = (
+                    value.get("location") or value.get("station")
+                    if isinstance(value, dict)
+                    else value
+                    if isinstance(value, str)
+                    else None
+                )
+                if (
+                    cutaway_location_label
+                    and isinstance(location, str)
+                    and location.strip().casefold() == cutaway_location_label.strip().casefold()
+                ):
+                    scoped_whereabouts[name] = value
+            deltas["npc_whereabouts"] = scoped_whereabouts
+        raw_location_states = deltas.get("location_states")
+        if isinstance(raw_location_states, dict):
+            deltas["location_states"] = {
+                name: value
+                for name, value in raw_location_states.items()
+                if cutaway_location_label and str(name).strip().casefold() == cutaway_location_label.strip().casefold()
+            }
+        if deltas.get("weather"):
+            if cutaway_location_label:
+                states = dict(deltas.get("location_states") or {})
+                previous = states.get(cutaway_location_label)
+                prior = previous if isinstance(previous, dict) else {}
+                states[cutaway_location_label] = {
+                    "status": prior.get("status") or "Weather conditions",
+                    "summary": (
+                        str(prior.get("summary") or "")
+                        + (" · " if prior.get("summary") else "")
+                        + f"Weather: {str(deltas['weather']).strip()[:180]}"
+                    )[:240],
+                }
+                deltas["location_states"] = states
+            deltas.pop("weather", None)
 
     # 1. World State (location & time) + Auto-Materialize Location in World Vault
     new_loc = deltas.get("story_location")
@@ -1544,11 +2083,9 @@ def _apply_updater_result(
                 if matched_loc is None:
                     _prefix = re.split(r"\s*[—–]\s*", loc_clean, maxsplit=1)[0].strip()
                     _loc_stop = {"the", "and", "of", "at", "in", "to"}
-                    _ptoks = {
-                        w for w in re.findall(r"[a-z0-9]{2,}", _prefix.lower())
-                        if w not in _loc_stop
-                    }
+                    _ptoks = {w for w in re.findall(r"[a-z0-9]{2,}", _prefix.lower()) if w not in _loc_stop}
                     if _ptoks:
+
                         def _tok_match(a: str, b: str) -> bool:
                             if a == b:
                                 return True
@@ -1560,10 +2097,7 @@ def _apply_updater_result(
                         for _wl in _wlocs:
                             if not _wl.name or "auto-discovered" in (_wl.tags or []):
                                 continue
-                            _wtoks = {
-                                w for w in re.findall(r"[a-z0-9]{2,}", _wl.name.lower())
-                                if w not in _loc_stop
-                            }
+                            _wtoks = {w for w in re.findall(r"[a-z0-9]{2,}", _wl.name.lower()) if w not in _loc_stop}
                             if not _wtoks:
                                 continue
                             _shared = sum(1 for pt in _ptoks if any(_tok_match(pt, wt) for wt in _wtoks))
@@ -1628,7 +2162,12 @@ def _apply_updater_result(
                         _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
                         _lc_low = loc_clean.lower()
                         for _wl in _wlocs:
-                            if _wl.name and len(_wl.name) >= 4 and _wl.name.strip().lower() in _lc_low and "auto-discovered" not in (_wl.tags or []):
+                            if (
+                                _wl.name
+                                and len(_wl.name) >= 4
+                                and _wl.name.strip().lower() in _lc_low
+                                and "auto-discovered" not in (_wl.tags or [])
+                            ):
                                 _loc_tags.append(f"parent:{_wl.id}")
                                 break
                     matched_loc = Location(
@@ -1726,14 +2265,7 @@ def _apply_updater_result(
     if day_delta == 1 and minutes_delta < 360:
         _explicit_t = deltas.get("clock_tick")
         _tpd = _clock_cal["ticks_per_day"]
-        _is_midnight_wrap = (
-            isinstance(_explicit_t, int)
-            and not isinstance(_explicit_t, bool)
-            and _prior_tick_valid
-            and _prior_tick >= int(_tpd * 0.75)
-            and 0 <= _explicit_t < int(_tpd * 0.25)
-        )
-        if not _is_midnight_wrap:
+        if not _crosses_midnight(_prior_tick, _explicit_t, _tpd):
             logger.info(
                 "state_updater_suppressed_phantom_day_delta",
                 chat_id=chat_id,
@@ -1938,12 +2470,13 @@ def _apply_updater_result(
             snapshot["character_expression"] = matched_expr
             snapshot["character_expression_avatar"] = expr_map[matched_expr]
             applied_fields.append("character_expression")
-            try:
-                insert_world_state_marker(
-                    session, chat_id, {"expression": matched_expr, "expression_avatar": expr_map[matched_expr]}
-                )
-            except Exception as exc:
-                logger.warning("state_updater_expression_marker_failed", chat_id=chat_id, error=str(exc))
+            if bound is None:
+                try:
+                    insert_world_state_marker(
+                        session, chat_id, {"expression": matched_expr, "expression_avatar": expr_map[matched_expr]}
+                    )
+                except Exception as exc:
+                    logger.warning("state_updater_expression_marker_failed", chat_id=chat_id, error=str(exc))
 
     if "inventory" not in locked and isinstance(deltas.get("inventory"), list):
         snapshot["inventory"] = deltas["inventory"]
@@ -2027,7 +2560,7 @@ def _apply_updater_result(
             rel_by_target[t_key] = entry
 
             # Sync character-to-character or character-to-chat relationship to WorldEdge
-            if character_id:
+            if character_id and bound is None:
                 try:
                     target_char = session.exec(
                         select(Character).where(func.lower(Character.name) == t_key).limit(1)
@@ -2073,6 +2606,10 @@ def _apply_updater_result(
                     )
 
     snapshot["relationships"] = list(rel_by_target.values())
+    if bound is not None:
+        for relationship in snapshot["relationships"]:
+            if isinstance(relationship, dict) and "audience" not in relationship:
+                relationship["audience"] = list(bound.source_audience)
 
     # 2b-ii. Scalar affinity delta (Statekeeper-owned; the Director only suggests it)
     if "affinity_delta" in deltas and "character_affinity" not in locked and "affinity" not in locked:
@@ -2124,32 +2661,56 @@ def _apply_updater_result(
 
     snapshot["inventory"] = list(inv_lower_map.values())
 
-    if world_updates:
+    if world_updates and bound is None:
         try:
             insert_world_state_marker(session, chat_id, world_updates)
         except Exception as exc:
             logger.warning("state_updater_world_marker_failed", chat_id=chat_id, error=str(exc))
 
     # 4. Durable Character Memories
-    # Off-screen Cutaways must NOT stamp memories onto an absent on-scene character.
     memories_created = 0
     new_memories = deltas.get("new_memories")
-    if character_id and not cutaway_mode and isinstance(new_memories, list):
+    if character_id and isinstance(new_memories, list):
         clean_memories = [str(m).strip() for m in new_memories if isinstance(m, str) and str(m).strip()]
         if clean_memories:
             try:
-                from services.timeline_service import current_head_seq
+                if bound is None:
+                    from services.timeline_service import current_head_seq
 
-                _tl_id = getattr(chat, "timeline_id", None)
-                _tl_seq = current_head_seq(session, _tl_id)
-                memories_created = create_memories_from_extraction(
-                    session,
-                    character_id,
-                    clean_memories,
-                    timeline_id=_tl_id,
-                    commit_seq=_tl_seq,
-                    source_kind="turn" if _tl_id else "canon",
-                )
+                    _tl_id = getattr(chat, "timeline_id", None)
+                    _tl_seq = current_head_seq(session, _tl_id)
+                    memories_created = create_memories_from_extraction(
+                        session,
+                        character_id,
+                        clean_memories,
+                        timeline_id=_tl_id,
+                        commit_seq=_tl_seq,
+                        source_kind="turn" if _tl_id else "canon",
+                    )
+                else:
+                    actor = bound.catalog.get("characters", {}).get(character_id)
+                    viewer = f"character:{character_id}"
+                    if (
+                        not bound.cutaway
+                        and actor is not None
+                        and getattr(actor, "presence_kind", None) in (None, "person")
+                        and viewer in bound.source_audience
+                    ):
+                        memories_created = create_memories_from_extraction(
+                            session,
+                            character_id,
+                            clean_memories,
+                            timeline_id=bound.timeline.id,
+                            commit_seq=bound.commit.seq,
+                            source_kind="turn",
+                            audience=bound.source_audience,
+                            play_origin=staged_origin,
+                            source_chat_id=chat.id,
+                            viewer=viewer,
+                            branch_id=bound.branch_id,
+                            catalog=bound.catalog,
+                            commit=False,
+                        )
                 if memories_created > 0:
                     applied_fields.append("new_memories")
             except Exception as exc:
@@ -2157,17 +2718,34 @@ def _apply_updater_result(
 
     # 5. Lorebook Discovery
     lore_created = 0
+    bound_lore_entries: List[LorebookEntry] = []
     new_lore = deltas.get("new_lore")
     if isinstance(new_lore, list) and new_lore:
         target_lorebook_id = None
-        if chat.active_lorebook_ids:
-            target_lorebook_id = chat.active_lorebook_ids[0]
-        elif character_id:
-            char_obj = session.get(Character, character_id)
-            if char_obj and char_obj.lorebook_ids:
-                target_lorebook_id = char_obj.lorebook_ids[0]
+        if bound is None:
+            if chat.active_lorebook_ids:
+                target_lorebook_id = chat.active_lorebook_ids[0]
+            elif character_id:
+                char_obj = session.get(Character, character_id)
+                if char_obj and char_obj.lorebook_ids:
+                    target_lorebook_id = char_obj.lorebook_ids[0]
+        else:
+            from services.world_architect.additions import catalog_at
 
-        if not target_lorebook_id and _clock_world is not None:
+            active_catalog = catalog_at(
+                session,
+                bound.timeline.world_id,
+                snapshot.get("world_revision", 0),
+                kinds=("lorebook",),
+            )
+            active_book_ids = set(active_catalog.get("lorebooks", {}))
+            candidates = [*(chat.active_lorebook_ids or [])]
+            if character_id:
+                char_obj = session.get(Character, character_id)
+                candidates.extend(char_obj.lorebook_ids or [] if char_obj else [])
+            target_lorebook_id = next((book_id for book_id in candidates if book_id in active_book_ids), None)
+
+        if bound is None and not target_lorebook_id and _clock_world is not None:
             try:
                 from services.world_onboarding_service import ensure_canon_book
 
@@ -2200,8 +2778,8 @@ def _apply_updater_result(
                 )
                 from services.timeline_service import current_head_seq
 
-                _lore_tl_id = getattr(chat, "timeline_id", None)
-                _lore_tl_seq = current_head_seq(session, _lore_tl_id)
+                _lore_tl_id = bound.timeline.id if bound is not None else getattr(chat, "timeline_id", None)
+                _lore_tl_seq = bound.commit.seq if bound is not None else current_head_seq(session, _lore_tl_id)
                 _lore_tags = ["auto-discovered", "scope:timeline"]
                 if _lore_tl_id:
                     _lore_tags.append(f"timeline:{_lore_tl_id}")
@@ -2223,21 +2801,25 @@ def _apply_updater_result(
                 _created_lore_entries.append(entry)
                 lore_created += 1
             if lore_created:
-                session.commit()
-                applied_fields.append("new_lore")
-                try:
-                    from services.rag_spaces_service import embed_entity_into_active_spaces
+                if bound is None:
+                    session.commit()
+                    try:
+                        from services.rag_spaces_service import embed_entity_into_active_spaces
 
-                    for _ent in _created_lore_entries:
-                        _txt = f"{' '.join(_ent.keys or [])} {_ent.content or ''}".strip()
-                        embed_entity_into_active_spaces(
-                            session,
-                            entity_type="lorebook_entry",
-                            entity_id=_ent.id,
-                            text=_txt,
-                        )
-                except Exception as _emb_exc:
-                    logger.warning("auto_discovered_lore_embed_failed", chat_id=chat_id, error=str(_emb_exc))
+                        for _ent in _created_lore_entries:
+                            _txt = f"{' '.join(_ent.keys or [])} {_ent.content or ''}".strip()
+                            embed_entity_into_active_spaces(
+                                session,
+                                entity_type="lorebook_entry",
+                                entity_id=_ent.id,
+                                text=_txt,
+                            )
+                    except Exception as _emb_exc:
+                        logger.warning("auto_discovered_lore_embed_failed", chat_id=chat_id, error=str(_emb_exc))
+                else:
+                    bound_lore_entries = list(_created_lore_entries)
+                    session.flush()
+                applied_fields.append("new_lore")
 
     # 5a-2. Track named emergent NPCs not yet in the World's Character table so the UI
     # can offer a 1-click "Promote to World Cast" chip without polluting Cast with extras.
@@ -2326,20 +2908,17 @@ def _apply_updater_result(
         _cut_cast = [str(n).strip() for n in (cutaway_character_names or []) if str(n).strip()]
         _scoped_threads = []
         for _t in _lw_deltas["consequence_threads"]:
-            if isinstance(_t, dict):
-                _nt = dict(_t)
-                _nt["visibility"] = "offscreen_cutaway"
-                _wit = [str(w).strip() for w in (_nt.get("witnesses") or []) if str(w).strip()]
-                _kb = [str(w).strip() for w in (_nt.get("known_by") or []) if str(w).strip()]
-                _combined = list(dict.fromkeys(_cut_cast + _wit + _kb))
-                if _combined:
-                    _nt["witnesses"] = _combined[:8]
-                    _nt["known_by"] = _combined[:12]
-                if cutaway_location_label and not str(_nt.get("location") or "").strip():
-                    _nt["location"] = cutaway_location_label
-                _scoped_threads.append(_nt)
-            else:
-                _scoped_threads.append(_t)
+            if not isinstance(_t, dict):
+                continue
+            _nt = dict(_t)
+            _nt["visibility"] = "offscreen_cutaway"
+            _nt.pop("audience", None)
+            _nt.pop("cause_event_id", None)
+            _nt["witnesses"] = list(dict.fromkeys(_cut_cast))[:8]
+            _nt["known_by"] = list(dict.fromkeys(_cut_cast))[:12]
+            if cutaway_location_label and not str(_nt.get("location") or "").strip():
+                _nt["location"] = cutaway_location_label
+            _scoped_threads.append(_nt)
         _lw_deltas["consequence_threads"] = _scoped_threads
     if _lw_deltas:
         from services.timeline_state import merge_state_deltas
@@ -2388,6 +2967,10 @@ def _apply_updater_result(
         summary_parts.append(f"{lore_created} lorebook entr{'y' if lore_created == 1 else 'ies'} added")
 
     action_summary = "; ".join(summary_parts) if summary_parts else "State confirmed consistent (no changes needed)"
+    if cutaway_mode:
+        action_summary = "Off-screen developments recorded."
+    if bound is not None and "scene_summary" in applied_fields and not bound.cutaway:
+        snapshot["scene_summary_audience"] = list(bound.source_audience)
 
     # NOTE: the canonical living-world deltas merge ran once above (§5b).
     # A second identical merge used to run here (audit B-14) with a stale
@@ -2403,7 +2986,7 @@ def _apply_updater_result(
         "memories_created": memories_created,
         "lore_created": lore_created,
         "summary": action_summary,
-        "deltas": deltas,
+        "deltas": {} if cutaway_mode else deltas,
     }
     snapshot["last_updater_result"] = last_updater_result
     snapshot["statekeeper_updated_at"] = now.isoformat()
@@ -2412,15 +2995,101 @@ def _apply_updater_result(
     chat.state_snapshot = snapshot
     chat.updated_at = now
     session.add(chat)
-    session.commit()
+    if bound is None:
+        session.commit()
+    else:
+        session.flush()
     # 6. Consequence journal — append this turn's consequential deltas to the
     # world's Canon Chronicle lorebook. Failure-isolated inside the helper:
     # a journal failure must never fail the turn or roll back applied deltas.
     journal_entry_id: str | None = None
     try:
-        journal_entry_id = record_consequence_journal(session, chat, deltas, snapshot)
+        if not cutaway_mode:
+            journal_entry_id = record_consequence_journal(
+                session,
+                chat,
+                deltas,
+                snapshot,
+                transactional=bound is not None,
+            )
     except Exception as exc:  # pragma: no cover - helper already swallows; belt-and-braces
         logger.warning("consequence_journal_failed", chat_id=chat_id, error=str(exc))
+
+    if bound is not None:
+        from services import timeline_service as _ts_bound
+        from services.turn_store import attach_events, stage_moment
+        from services.play_guard import play_origin as _origin_after_write
+        from services.world_knowledge import visible_events
+
+        _clock_after = coerce_dict(snapshot.get("world_clock"))
+        _summary = (
+            "A private Meanwhile scene occurred."
+            if bound.cutaway
+            else str(snapshot.get("scene_summary") or action_summary).strip()
+        )
+        if bound.commit.sealed_at is None:
+            if bound.events:
+                attach_events(bound.commit, snapshot, bound.events)
+            result_commit = _ts_bound.seal_commit(
+                session,
+                bound.commit,
+                snapshot_after=copy.deepcopy(snapshot),
+                clock_day=_clock_after.get("day") if type(_clock_after.get("day")) is int else None,
+                clock_phase=_clock_after.get("time_of_day"),
+                clock_tick=_clock_after.get("tick") if type(_clock_after.get("tick")) is int else None,
+                clock_location_id=chat.location_id,
+                clock_location_label=_clock_after.get("location") or chat.story_location,
+                summary=_summary,
+                journal_entry_id=journal_entry_id,
+            )
+            result_commit = result_commit or bound.commit
+            if "location_id" in _clock_after:
+                result_commit.clock_location_id = _clock_after.get("location_id")
+            if "location" in _clock_after:
+                result_commit.clock_location_label = _clock_after.get("location")
+        else:
+            result_commit = stage_moment(
+                session,
+                bound.timeline,
+                snapshot,
+                bound.events,
+                kind="state_updater",
+                summary=_summary,
+            )
+            result_commit.journal_entry_id = journal_entry_id
+        chat.state_snapshot = copy.deepcopy(snapshot)
+        session.add(chat)
+        session.flush()
+        if bound_lore_entries:
+            session.add_all(bound_lore_entries)
+        session.commit()
+        try:
+            if bound_lore_entries:
+                from services.rag_spaces_service import embed_entity_into_active_spaces
+
+                for entry in bound_lore_entries:
+                    text = f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()
+                    embed_entity_into_active_spaces(
+                        session,
+                        entity_type="lorebook_entry",
+                        entity_id=entry.id,
+                        text=text,
+                    )
+        except Exception as exc:
+            logger.warning("auto_discovered_lore_embed_failed", chat_id=chat_id, error=str(exc))
+        staged_origin = _origin_after_write(bound.timeline, bound.branch_id)
+        return {
+            "applied": True,
+            "chat_id": chat_id,
+            "world_updates": world_updates,
+            "memories_created": memories_created,
+            "lore_created": lore_created,
+            "last_updater_result": last_updater_result,
+            "state_snapshot": snapshot,
+            "commit_id": result_commit.id,
+            "play_origin": staged_origin,
+            "events": visible_events(result_commit.world_events or [], viewer="persona"),
+        }
 
     # 7. Seal this turn's timeline commit (appended by job finalisation when
     # the reply persisted) with the post-updater snapshot, so fork/rewind
@@ -2455,7 +3124,7 @@ def _apply_updater_result(
                     clock_tick=_seal_clock.get("tick") if isinstance(_seal_clock.get("tick"), int) else None,
                     clock_location_id=chat.location_id,
                     clock_location_label=_seal_clock.get("location") or chat.story_location,
-                    summary=snapshot.get("scene_summary"),
+                    summary="A private Meanwhile scene occurred." if cutaway_mode else snapshot.get("scene_summary"),
                     journal_entry_id=journal_entry_id,
                 )
                 session.commit()
@@ -2663,42 +3332,86 @@ async def enqueue_story_state_updater_if_needed(
     beat_content: str = "",
     job_service: Any,
     commit_id: Optional[str] = None,
+    play_origin: dict | None = None,
+    elapsed_ticks: int | None = None,
     force: bool = False,
+    cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Optional[str]:
-    """Enqueue a background `state_updater` job on the `util` role for a Story beat."""
+    """Enqueue a background Statekeeper job bound to one Story beat."""
     story = session.get(Story, story_id)
-    if not story:
+    if story is None:
         return None
+    commit_id, play_origin, timeline = _capture_statekeeper_binding(
+        session,
+        story,
+        commit_id=commit_id,
+        play_origin=play_origin,
+        branch_id=None,
+        allowed_kinds=("story_beat", "prose_beat", "cutaway_beat"),
+    )
+    if getattr(story, "timeline_id", None) and commit_id is None:
+        return None
+    cutaway_mode, cutaway_ids, cutaway_location_id, cutaway_names, cutaway_label, scope_ok = _statekeeper_cutaway_scope(
+        session,
+        story,
+        commit_id=commit_id,
+        timeline=timeline,
+        requested=cutaway_mode,
+        legacy_names=cutaway_character_names,
+        legacy_location=cutaway_location_label,
+    )
+    if not scope_ok:
+        return None
+    if cutaway_mode:
+        force = True
+        cutaway_character_names = cutaway_names
+        cutaway_location_label = cutaway_label
     if not force and getattr(story, "statekeeper_enabled", True) is False:
         return None
-    # Bind to the beat commit appended at beat write (finalisation runs
-    # before this enqueue, so HEAD's latest story_beat is this beat's).
-    # The apply step stamps that commit; without the id it falls back to
-    # the latest story_beat, which is the same row in the common path.
-    if not commit_id:
-        try:
-            from services import timeline_service as _ts_bind_story
-
-            _tl_bind = _ts_bind_story.timeline_for_story(session, story)
-            if _tl_bind is not None:
-                _beat_bind = _ts_bind_story.latest_commit(session, _tl_bind, kind="story_beat")
-                if _beat_bind is not None:
-                    commit_id = _beat_bind.id
-        except Exception as _bind_exc:
-            logger.warning("story_state_updater_commit_bind_failed", story_id=story_id, error=str(_bind_exc))
 
     recent_lines: List[str] = []
-    if chapter_id:
-        chapter = session.get(StoryChapter, chapter_id)
-        if chapter and isinstance(chapter.beats, list) and chapter.beats:
-            for beat in chapter.beats[-6:]:
-                if isinstance(beat, dict) and (beat.get("content") or "").strip():
-                    role_label = "Author" if beat.get("role") == "user" else "Narrator"
-                    recent_lines.append(f"{role_label}: {(beat.get('content') or '').strip()}")
-        elif chapter and (chapter.content or "").strip():
-            recent_lines.append(f"Narrator: {chapter.content.strip()[-2000:]}")
-    if beat_content and beat_content.strip():
-        if not recent_lines or beat_content.strip() not in recent_lines[-1]:
+    source_beat = None
+    if timeline is not None and commit_id:
+        source_commit = session.get(TimelineCommit, commit_id)
+        if source_commit is None or source_commit.timeline_id != timeline.id or source_commit.beat_id is None:
+            return None
+        from core.entities import StoryBeat
+
+        source_beat = session.get(StoryBeat, source_commit.beat_id)
+        if source_beat is None:
+            return None
+        beat_meta = source_beat.extra if isinstance(source_beat.extra, dict) else {}
+        if any(beat_meta.get(key) for key in ("book_only", "skip_state_update", "needs_review", "rejected")):
+            return None
+        beat_audience = beat_meta.get("audience")
+        if (
+            isinstance(beat_audience, list)
+            and "public" not in beat_audience
+            and "persona" not in beat_audience
+            and not cutaway_mode
+        ):
+            return None
+        content = (source_beat.content or "").strip()
+        if content:
+            role_label = "Author" if source_beat.role == "user" else "Narrator"
+            if cutaway_mode:
+                attendees = ", ".join(cutaway_ids) or "no identified attendees"
+                recent_lines.append(f"[PRIVATE OFF-SCREEN CUTAWAY; attendees={attendees}]: {content}")
+            else:
+                recent_lines.append(f"{role_label}: {content}")
+    else:
+        if chapter_id:
+            chapter = session.get(StoryChapter, chapter_id)
+            if chapter and isinstance(chapter.beats, list) and chapter.beats:
+                for beat in chapter.beats[-6:]:
+                    if isinstance(beat, dict) and (beat.get("content") or "").strip():
+                        role_label = "Author" if beat.get("role") == "user" else "Narrator"
+                        recent_lines.append(f"{role_label}: {(beat.get('content') or '').strip()}")
+            elif chapter and (chapter.content or "").strip():
+                recent_lines.append(f"Narrator: {chapter.content.strip()[-2000:]}")
+        if beat_content and beat_content.strip() and (not recent_lines or beat_content.strip() not in recent_lines[-1]):
             recent_lines.append(f"Narrator: {beat_content.strip()}")
     if not recent_lines:
         return None
@@ -2712,27 +3425,50 @@ async def enqueue_story_state_updater_if_needed(
     char_ids = story.character_ids or []
     if char_ids:
         primary_char = session.get(Character, char_ids[0])
+        if timeline is not None:
+            from services.world_architect.additions import scene_catalog
+
+            _snapshot = snapshot_copy(story.state_snapshot)
+            if char_ids[0] not in scene_catalog(session, timeline.world_id, _snapshot).get("characters", {}):
+                primary_char = None
     char_name = primary_char.name if primary_char else (story.title or "Protagonist")
     user_name = story.persona_name or "Narrator"
 
-    snap = snapshot_copy(getattr(story, "state_snapshot", None))
+    snap = _statekeeper_prompt_snapshot(
+        session,
+        story,
+        timeline,
+        character_id=primary_char.id if primary_char else None,
+        cutaway_ids=cutaway_ids,
+        cutaway_location_id=cutaway_location_id,
+        cutaway_location_label=cutaway_location_label,
+        cutaway=cutaway_mode,
+    )
     clock = coerce_dict(snap.get("world_clock"))
+    current_location = cutaway_location_label if cutaway_mode else clock.get("location")
     prompt = build_state_updater_prompt(
         character_name=char_name,
         user_name=user_name,
-        current_location=clock.get("location"),
+        current_location=current_location,
         current_time=clock.get("time_of_day"),
         state_snapshot=snap,
         recent_lines=recent_lines,
         triggered_gates=triggered,
         available_expressions=list((getattr(primary_char, "expressions", None) or {}).keys()) if primary_char else None,
+        elapsed_ticks=elapsed_ticks,
+        bound_mode=play_origin is not None,
+        cutaway_mode=cutaway_mode,
+        cutaway_character_ids=cutaway_ids,
+        cutaway_location_label=cutaway_location_label,
     )
-
+    prompt_chat = type(
+        "StatekeeperStoryContext", (), {"story_location": current_location, "story_time": clock.get("time_of_day")}
+    )()
     system_prompt, samplers = _resolve_updater_agent_prompt(
         session,
         char_name=char_name,
         user_name=user_name,
-        chat=None,
+        chat=prompt_chat,
         triggered_gates=triggered,
     )
 
@@ -2750,10 +3486,7 @@ async def enqueue_story_state_updater_if_needed(
         source="state_updater",
         model=None,
         session=session,
-        samplers={
-            **samplers,
-            "temperature": 0.2,
-        },
+        samplers={**samplers, "temperature": 0.2},
         background=True,
         response_format=STATE_UPDATER_SCHEMA,
         extra_metadata={
@@ -2761,10 +3494,22 @@ async def enqueue_story_state_updater_if_needed(
             "chapter_id": chapter_id,
             "commit_id": commit_id,
             "triggered_gates": triggered,
+            **({"play_origin": play_origin} if play_origin is not None else {}),
+            **({"elapsed_ticks": elapsed_ticks} if elapsed_ticks is not None else {}),
+            **({"cutaway_mode": True} if cutaway_mode else {}),
+            **({"cutaway_character_ids": list(cutaway_ids)} if cutaway_mode else {}),
+            **({"cutaway_location_id": cutaway_location_id} if cutaway_mode and cutaway_location_id else {}),
+            **({"cutaway_character_names": list(cutaway_character_names)} if cutaway_character_names else {}),
+            **({"cutaway_location_label": cutaway_location_label} if cutaway_location_label else {}),
         },
     )
 
     try:
+        if play_origin is not None:
+            from services.play_guard import matches_origin
+
+            if not matches_origin(session, play_origin):
+                return None
         job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         from services.job_queue import queue_manager
 
@@ -2788,6 +3533,8 @@ def apply_story_updater_result(
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
+    play_origin: dict | None = None,
+    elapsed_ticks: int | None = None,
 ) -> Dict[str, Any]:
     """Apply Statekeeper deltas to a Story's `state_snapshot`, World Clock, and TimelineCommit."""
     try:
@@ -2797,6 +3544,8 @@ def apply_story_updater_result(
             raw_text=raw_text,
             triggered_gates=triggered_gates,
             commit_id=commit_id,
+            play_origin=play_origin,
+            elapsed_ticks=elapsed_ticks,
         )
     except Exception:
         try:
@@ -2813,31 +3562,88 @@ def _apply_story_updater_result(
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
+    play_origin: dict | None = None,
+    elapsed_ticks: int | None = None,
 ) -> Dict[str, Any]:
     deltas = parse_updater_json(raw_text)
-    if not deltas:
-        return {"applied": False, "reason": "empty_or_invalid_json"}
-
     story = session.get(Story, story_id)
     if not story:
         return {"applied": False, "reason": "story_not_found"}
+    if not deltas and play_origin is None:
+        return {"applied": False, "reason": "empty_or_invalid_json"}
 
     now = datetime.now(timezone.utc)
-    snapshot = snapshot_copy(story.state_snapshot)
     world_updates: Dict[str, Any] = {}
     applied_fields: List[str] = []
+    bound = None
+    staged_origin = None
+    if play_origin is not None:
+        from services.statekeeper_effects import (
+            mark_needs_review_for_bound,
+            prepare_bound_update,
+            seal_superseded_commit,
+        )
+
+        bound, rejected = prepare_bound_update(
+            session,
+            story,
+            parsed_deltas=deltas,
+            triggered_gates=triggered_gates,
+            commit_id=commit_id,
+            play_origin=play_origin,
+            elapsed_ticks=elapsed_ticks,
+            cutaway_mode=False,
+        )
+        if rejected is not None:
+            source_commit_id = commit_id or play_origin.get("head_commit_id")
+            if rejected.get("world_disposition") == "superseded":
+                seal_superseded_commit(session, source_commit_id, story.timeline_id)
+            elif rejected.get("world_disposition") == "needs_review":
+                mark_needs_review_for_bound(session, story, source_commit_id)
+            session.flush()
+            return rejected
+        if bound is None:
+            return {"applied": False, "world_disposition": "superseded"}
+        if not deltas:
+            return {"applied": False, "reason": "empty_or_invalid_json"}
+        if (
+            bound.snapshot == bound.initial_snapshot
+            and not bound.events
+            and bound.extra_ticks == 0
+            and not bound.deltas
+        ):
+            return {"applied": False, "reason": "no_changes", "play_origin": bound.origin}
+        try:
+            from services.play_guard import claim_output, play_origin as _play_origin
+
+            claim_output(session, bound.timeline, bound.origin)
+            staged_origin = _play_origin(bound.timeline, bound.branch_id)
+        except WorldConflict:
+            _stale_timeline_id = bound.timeline.id
+            session.rollback()
+            seal_superseded_commit(session, commit_id or play_origin.get("head_commit_id"), _stale_timeline_id)
+            session.flush()
+            return {"applied": False, "world_disposition": "superseded"}
+        deltas = bound.deltas
+        snapshot = copy.deepcopy(bound.snapshot)
+        if bound.events:
+            applied_fields.append("world_events")
+    else:
+        snapshot = snapshot_copy(story.state_snapshot)
 
     allowed_fields = allowed_updater_fields(triggered_gates, snapshot.get("director_mode"))
-    dropped_keys: List[str] = []
+    dropped_keys: List[str] = list(bound.dropped_keys) if bound is not None else []
     if allowed_fields is not None:
-        dropped_keys = sorted(key for key in deltas if key not in allowed_fields)
+        dropped_keys = sorted(set(dropped_keys) | {key for key in deltas if key not in allowed_fields})
         if dropped_keys:
             deltas = {key: value for key, value in deltas.items() if key in allowed_fields}
 
     clock = coerce_dict(snapshot.get("world_clock"))
     prev_phase = clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None
     cur_location = clock.get("location") or ""
-    matched_loc_id: str | None = story.location_ids[0] if story.location_ids else None
+    matched_loc_id: str | None = (
+        clock.get("location_id") if bound is not None else story.location_ids[0] if story.location_ids else None
+    )
 
     # 1. Location + auto-materialize Location row inside story's world
     new_loc = deltas.get("story_location")
@@ -3090,14 +3896,30 @@ def _apply_story_updater_result(
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[key] = entry
         snapshot["relationships"] = list(rel_by_target.values())
+        if bound is not None:
+            for relationship in snapshot["relationships"]:
+                if isinstance(relationship, dict) and "audience" not in relationship:
+                    relationship["audience"] = list(bound.source_audience)
         applied_fields.append("relationships")
 
     # 5. Lore discovery
     lore_created = 0
     new_lore = deltas.get("new_lore")
     if isinstance(new_lore, list) and new_lore:
-        target_lb_id = (story.lorebook_ids or [None])[0]
-        if not target_lb_id and story.world_id:
+        if bound is None:
+            target_lb_id = (story.lorebook_ids or [None])[0]
+        else:
+            from services.world_architect.additions import catalog_at
+
+            active_catalog = catalog_at(
+                session,
+                bound.timeline.world_id,
+                snapshot.get("world_revision", 0),
+                kinds=("lorebook",),
+            )
+            active_book_ids = set(active_catalog.get("lorebooks", {}))
+            target_lb_id = next((book_id for book_id in (story.lorebook_ids or []) if book_id in active_book_ids), None)
+        if bound is None and not target_lb_id and story.world_id:
             from services.world_onboarding_service import ensure_canon_book
 
             if _clock_world is not None:
@@ -3105,8 +3927,8 @@ def _apply_story_updater_result(
         if target_lb_id:
             from services.timeline_service import current_head_seq
 
-            _story_tl_id = getattr(story, "timeline_id", None)
-            _story_tl_seq = current_head_seq(session, _story_tl_id)
+            _story_tl_id = bound.timeline.id if bound is not None else getattr(story, "timeline_id", None)
+            _story_tl_seq = bound.commit.seq if bound is not None else current_head_seq(session, _story_tl_id)
             for item in new_lore[:3]:
                 if not isinstance(item, dict):
                     continue
@@ -3114,19 +3936,22 @@ def _apply_story_updater_result(
                 keys = coerce_string_list(item.get("keys"))
                 if not content or not keys:
                     continue
-                session.add(
-                    LorebookEntry(
-                        lorebook_id=target_lb_id,
-                        keys=keys,
-                        content=content,
-                        category=str(item.get("category") or "lore"),
-                        tags=["auto-discovered", "story-statekeeper"],
-                        timeline_id=_story_tl_id,
-                        commit_seq=_story_tl_seq,
-                        created_at=now,
-                        updated_at=now,
-                    )
+                entry = LorebookEntry(
+                    lorebook_id=target_lb_id,
+                    keys=keys,
+                    content=content,
+                    category=str(item.get("category") or "lore"),
+                    tags=(
+                        ["auto-discovered", "story-statekeeper"]
+                        if bound is None
+                        else ["auto-discovered", "story-statekeeper", "scope:timeline"]
+                    ),
+                    timeline_id=_story_tl_id,
+                    commit_seq=_story_tl_seq,
+                    created_at=now,
+                    updated_at=now,
                 )
+                session.add(entry)
                 lore_created += 1
             if lore_created:
                 applied_fields.append("new_lore")
@@ -3158,6 +3983,8 @@ def _apply_story_updater_result(
             if _k not in applied_fields:
                 applied_fields.append(_k)
 
+    if bound is not None and "scene_summary" in applied_fields and not bound.cutaway:
+        snapshot["scene_summary_audience"] = list(bound.source_audience)
     last_updater_result = {
         "applied": True,
         "timestamp": now.isoformat(),
@@ -3166,7 +3993,8 @@ def _apply_story_updater_result(
         "dropped_keys": dropped_keys,
         "world_updates": world_updates,
         "lore_created": lore_created,
-        "deltas": deltas,
+        **({"summary": "Off-screen developments recorded."} if bound is not None and bound.cutaway else {}),
+        "deltas": {} if bound is not None and bound.cutaway else deltas,
     }
     snapshot["last_updater_result"] = last_updater_result
     snapshot["statekeeper_updated_at"] = now.isoformat()
@@ -3175,7 +4003,81 @@ def _apply_story_updater_result(
     story.state_snapshot = snapshot
     story.updated_at = now
     session.add(story)
-    session.commit()
+    if bound is None:
+        session.commit()
+    else:
+        session.flush()
+
+    if bound is not None:
+        from services import timeline_service as _ts_bound_story
+        from services.turn_store import attach_events, stage_moment
+        from services.play_guard import play_origin as _origin_after_write
+        from services.world_knowledge import visible_events
+
+        summary = (
+            "A private Meanwhile scene occurred."
+            if bound.cutaway
+            else str(snapshot.get("scene_summary") or "Story state updated.").strip()
+        )
+        _clock_after = coerce_dict(snapshot.get("world_clock"))
+        if bound.commit.sealed_at is None:
+            wrapper = (
+                {
+                    key: bound.commit.snapshot_after[key]
+                    for key in ("memory", "chapter_id", "beat_id")
+                    if key in bound.commit.snapshot_after
+                }
+                if isinstance(bound.commit.snapshot_after, dict)
+                else {}
+            )
+            wrapper["memory"] = story.memory
+            wrapper["state_snapshot"] = copy.deepcopy(snapshot)
+            if bound.events:
+                attach_events(bound.commit, snapshot, bound.events)
+            wrapper["state_snapshot"] = copy.deepcopy(snapshot)
+            result_commit = (
+                _ts_bound_story.seal_commit(
+                    session,
+                    bound.commit,
+                    snapshot_after=wrapper,
+                    clock_day=_clock_after.get("day") if type(_clock_after.get("day")) is int else None,
+                    clock_phase=_clock_after.get("time_of_day"),
+                    clock_tick=_clock_after.get("tick") if type(_clock_after.get("tick")) is int else None,
+                    clock_location_id=_clock_after.get("location_id"),
+                    clock_location_label=_clock_after.get("location"),
+                    summary=summary,
+                )
+                or bound.commit
+            )
+            if "location_id" in _clock_after:
+                result_commit.clock_location_id = _clock_after.get("location_id")
+            if "location" in _clock_after:
+                result_commit.clock_location_label = _clock_after.get("location")
+        else:
+            result_commit = stage_moment(
+                session,
+                bound.timeline,
+                snapshot,
+                bound.events,
+                kind="state_updater",
+                summary=summary,
+            )
+        story.state_snapshot = copy.deepcopy(snapshot)
+        session.add(story)
+        session.flush()
+        session.commit()
+        staged_origin = _origin_after_write(bound.timeline, bound.branch_id)
+        return {
+            "applied": True,
+            "story_id": story_id,
+            "world_updates": world_updates,
+            "lore_created": lore_created,
+            "applied_fields": applied_fields,
+            "state_snapshot": snapshot,
+            "commit_id": result_commit.id,
+            "play_origin": staged_origin,
+            "events": visible_events(result_commit.world_events or [], viewer="persona"),
+        }
 
     # 6. Stamp the Story timeline commit + phase-crossing world_tick
     try:

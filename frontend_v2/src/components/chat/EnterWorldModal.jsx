@@ -69,6 +69,11 @@ export default function EnterWorldModal({
     const [overrideDay, setOverrideDay] = useState(1);
     const [overridePhase, setOverridePhase] = useState('');
     const [overrideCharIds, setOverrideCharIds] = useState([]);
+    const [edited, setEdited] = useState({});
+    const customize = (field, set, value) => {
+        setEdited((flags) => ({ ...flags, [field]: true }));
+        set(value);
+    };
 
     // These hooks take no options object (the {enabled} passed here before
     // was silently ignored; the lists are shared cache keys the host pages
@@ -87,7 +92,7 @@ export default function EnterWorldModal({
     // canon overlay. Gate on open by nulling the world id when closed.
     const { data: dashboard, isLoading: dashLoading } = useWorldDashboard(
         isOpen ? selectedWorldId : null,
-        'latest',
+        'canon',
     );
 
     useEffect(() => {
@@ -182,6 +187,7 @@ export default function EnterWorldModal({
 
     // Sync Customize defaults whenever selected scenario changes
     useEffect(() => {
+        setEdited({});
         if (activeScenario) {
             setCustomTitle('');
             setOverridePersonaId(activeScenario.suggested_persona_id || worldPersonas[0]?.id || '');
@@ -241,12 +247,12 @@ export default function EnterWorldModal({
                     // Always launch into the Unified Chronicle (chat row); opening composer
                     // mode is carried via play_mode + ?mode=write query param.
                     mode: 'chat',
-                    ...(customTitle.trim() ? { name: customTitle.trim() } : {}),
-                    ...(effPersonaId ? { persona_id: effPersonaId } : {}),
-                    ...(effLocationId ? { location_id: effLocationId } : {}),
-                    ...(effDay ? { start_day: Number(effDay) } : {}),
-                    ...(effPhase ? { start_phase: effPhase, start_tick: tickOfPhase(cal, effPhase) } : {}),
-                    ...(effCharIds.length ? { character_ids: effCharIds } : {}),
+                    ...(!launchOverrides && customTitle.trim() ? { name: customTitle.trim() } : {}),
+                    ...(!launchOverrides && edited.persona ? { persona_id: effPersonaId } : {}),
+                    ...(!launchOverrides && edited.location ? { location_id: effLocationId } : {}),
+                    ...(!launchOverrides && edited.day ? { start_day: Number(effDay) } : {}),
+                    ...(!launchOverrides && edited.phase ? { start_phase: effPhase } : {}),
+                    ...(!launchOverrides && edited.cast ? { character_ids: effCharIds } : {}),
                 };
                 result = await api.post(`/api/v2/scenarios/${targetScen.id}/launch`, payload);
             } else {
@@ -257,8 +263,9 @@ export default function EnterWorldModal({
                 const chat = await api.post('/api/v2/chats', {
                     name: customTitle.trim() || `${world?.name || 'World'} — ${wantsProse ? 'Chronicle' : 'New Session'}`,
                     world_id: selectedWorldId,
-                    character_id: effCharIds[0] || characters[0]?.id || null,
+                    character_id: effCharIds[0] || null,
                     additional_character_ids: effCharIds.slice(1),
+                    state_snapshot: { scene_character_ids: effCharIds.filter(id => ['person', 'entity'].includes(charById[id]?.presence_kind || 'person')) },
                     persona_id: effPersonaId || null,
                     location_id: loc?.id || null,
                     story_location: loc?.name || 'Starting Scene',
@@ -327,7 +334,7 @@ export default function EnterWorldModal({
         const persona = scen.suggested_persona_id ? personaById[scen.suggested_persona_id] : null;
         const isTransfer = scen.scenario_kind === 'transfer';
         const clockText =
-            scen.start_day || scen.start_phase
+            scen.start_day || scen.start_phase || scen.start_tick != null
                 ? formatWorldClock(cal, scen.start_day || 1, scen.start_tick ?? tickOfPhase(cal, scen.start_phase || undefined))
                 : `${cal.day_noun} 1 · ${cal.phases?.[0]?.name || 'Evening'}`;
 
@@ -674,6 +681,16 @@ export default function EnterWorldModal({
                                 </div>
                             </div>
 
+                            {showCustomize && <fieldset className="flex flex-wrap gap-4 text-xs">
+                                <legend className="text-slate-400">People present</legend>
+                                {characters.filter((actor) => ['person', 'entity'].includes(actor.presence_kind || 'person')).map((actor) => (
+                                    <label key={actor.id} className="inline-flex min-h-11 items-center gap-2">
+                                        <input type="checkbox" checked={overrideCharIds.includes(actor.id)} onChange={(e) => customize('cast', setOverrideCharIds,
+                                            e.target.checked ? [...overrideCharIds, actor.id] : overrideCharIds.filter((id) => id !== actor.id))} />{actor.name}
+                                    </label>
+                                ))}
+                            </fieldset>}
+
                             {/* Transfer / Timeline Checkpoints */}
                             {transferScenarios.length > 0 && (
                                 <div>
@@ -715,7 +732,7 @@ export default function EnterWorldModal({
                                             <label className="block text-2xs text-gray-400 mb-1">Persona</label>
                                             <select
                                                 value={overridePersonaId}
-                                                onChange={(e) => setOverridePersonaId(e.target.value)}
+                                                onChange={(e) => customize('persona', setOverridePersonaId, e.target.value)}
                                                 className="w-full px-3 py-1.5 rounded-lg bg-gray-950 border border-white/10 text-xs text-white"
                                             >
                                                 <option value="">Default Persona</option>
@@ -739,7 +756,7 @@ export default function EnterWorldModal({
                                             <label className="block text-2xs text-gray-400 mb-1">Starting Location</label>
                                             <select
                                                 value={overrideLocationId}
-                                                onChange={(e) => setOverrideLocationId(e.target.value)}
+                                                onChange={(e) => customize('location', setOverrideLocationId, e.target.value)}
                                                 className="w-full px-3 py-1.5 rounded-lg bg-gray-950 border border-white/10 text-xs text-white"
                                             >
                                                 {locations.map((l) => (
@@ -754,7 +771,7 @@ export default function EnterWorldModal({
                                                     type="number"
                                                     min={1}
                                                     value={overrideDay}
-                                                    onChange={(e) => setOverrideDay(Math.max(1, Number(e.target.value) || 1))}
+                                                    onChange={(e) => customize('day', setOverrideDay, Math.max(1, Number(e.target.value) || 1))}
                                                     className="w-full px-2.5 py-1.5 rounded-lg bg-gray-950 border border-white/10 text-xs text-white"
                                                 />
                                             </div>
@@ -762,7 +779,7 @@ export default function EnterWorldModal({
                                                 <label className="block text-2xs text-gray-400 mb-1">Phase</label>
                                                 <select
                                                     value={overridePhase}
-                                                    onChange={(e) => setOverridePhase(e.target.value)}
+                                                    onChange={(e) => customize('phase', setOverridePhase, e.target.value)}
                                                     className="w-full px-2.5 py-1.5 rounded-lg bg-gray-950 border border-white/10 text-xs text-white"
                                                 >
                                                     {(cal.phases || []).map((p) => (

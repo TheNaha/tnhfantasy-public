@@ -22,16 +22,19 @@ const mocks = vi.hoisted(() => ({
     rewindMutate: vi.fn(),
     forkChatMutate: vi.fn(),
     forkStoryMutate: vi.fn(),
+    forkHereMutate: vi.fn(),
     timeJumpMutate: vi.fn(),
     confirm: vi.fn(async () => true),
 }));
 
 vi.mock('../../hooks/useTimeline', () => ({
-    useChatTimeline: (id) => ({ data: id === 'c2' ? { ...timelineData, timeline: { ...timelineData.timeline, id: 'tl-2', chat_id: 'c2', name: 'Other chat' }, forks: [] } : timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
+    useChatTimeline: (id) => ({ data: id === 'c2' ? { ...timelineData, timeline: { ...timelineData.timeline, id: 'tl-2', chat_id: 'c2', name: 'Other chat' }, forks: [] } : id === 'rewound' ? { ...timelineData, head_commit_id: 'k2', tip_commit_id: 'k3', timeline: { ...timelineData.timeline, chat_id: 'rewound' } } : timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
     useStoryTimeline: () => ({ data: timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
-    useRewindTimeline: () => ({ mutate: mocks.rewindMutate }),
+    useRewindTimeline: () => ({ mutate: mocks.rewindMutate, isPending: false }),
     useForkChat: () => ({ mutate: mocks.forkChatMutate }),
     useForkStory: () => ({ mutate: mocks.forkStoryMutate }),
+    useForkHere: () => ({ mutate: mocks.forkHereMutate, isPending: false }),
+    useScene: () => ({ data: { timeline_id: 'tl-1', play_version: 9 }, isLoading: false, isError: false, refetch: vi.fn() }),
     useTimeJump: () => ({ mutate: mocks.timeJumpMutate, isPending: false }),
 }));
 
@@ -87,21 +90,24 @@ describe('TimelineSpine', () => {
         );
     });
 
-    it('rewinds after confirmation with the timeline + commit ids', async () => {
+    it('rewinds after confirmation with the current play version and exact target context', async () => {
         renderSpine();
         fireEvent.click(screen.getByTestId('timeline-commit-2'));
-        const rewindBtn = await screen.findByText(/Rewind to here/);
+        const rewindBtn = await screen.findByRole('button', { name: /Rewind here/ });
         fireEvent.click(rewindBtn);
         await waitFor(() => expect(mocks.rewindMutate).toHaveBeenCalled());
         expect(mocks.confirm).toHaveBeenCalled();
-        expect(mocks.rewindMutate.mock.calls[0][0]).toEqual({ timelineId: 'tl-1', commitId: 'k2' });
+        expect(mocks.confirm.mock.calls[0][0].message).toContain('Bell 1 · 21:00 · Night · Market');
+        expect(mocks.confirm.mock.calls[0][0].message).toContain('later path stays preserved');
+        expect(mocks.confirm.mock.calls[0][0].confirmText).toMatch(/Rewind/);
+        expect(mocks.rewindMutate.mock.calls[0][0]).toEqual({ timelineId: 'tl-1', commitId: 'k2', playVersion: 9 });
     });
 
     it('does not rewind when confirmation is declined', async () => {
         mocks.confirm.mockResolvedValue(false);
         renderSpine();
         fireEvent.click(screen.getByTestId('timeline-commit-2'));
-        const rewindBtn = await screen.findByText(/Rewind to here/);
+        const rewindBtn = await screen.findByRole('button', { name: /Rewind here/ });
         fireEvent.click(rewindBtn);
         await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
         expect(mocks.rewindMutate).not.toHaveBeenCalled();
@@ -123,6 +129,34 @@ describe('TimelineSpine', () => {
         expect(screen.getByText(/Other chat/)).toBeTruthy();
     });
 
+    it('offers a separate time loop with explicit Persona-retained options', async () => {
+        renderSpine();
+        fireEvent.click(screen.getByTestId('timeline-commit-2'));
+        fireEvent.click(await screen.findByRole('button', { name: /time loop/i }));
+        expect(screen.getByTestId('timeline-time-loop-options')).toBeInTheDocument();
+        fireEvent.click(screen.getByLabelText('Retain my inventory'));
+        fireEvent.change(screen.getByLabelText('Loop note'), { target: { value: 'Keep the clue about the ferry.' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Start time loop' }));
+        await waitFor(() => expect(mocks.rewindMutate).toHaveBeenCalled());
+        expect(mocks.rewindMutate.mock.calls[0][0]).toEqual({
+            timelineId: 'tl-1',
+            commitId: 'k2',
+            playVersion: 9,
+            mode: 'time_loop',
+            retainInventory: true,
+            loopNote: 'Keep the clue about the ferry.',
+        });
+    });
+
+    it('continues a rewound Chat on a new path while preserving the original future', async () => {
+        const onForkCreated = vi.fn();
+        renderSpine({ ownerId: 'rewound', onForkCreated });
+        expect(screen.getByText(/original future remains preserved/i)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Continue on a new path' }));
+        await waitFor(() => expect(mocks.forkHereMutate).toHaveBeenCalled());
+        expect(mocks.forkHereMutate.mock.calls[0][0]).toEqual({ timelineId: 'tl-1', playVersion: 9 });
+    });
+
     it('records a time jump with day, phase and note', async () => {
         renderSpine();
         fireEvent.click(screen.getByRole('button', { name: /Time jump/i }));
@@ -135,5 +169,6 @@ describe('TimelineSpine', () => {
         expect(args.day).toBe(12);
         expect(args.phase).toBe('Night');
         expect(args.summary).toBe('Three winters later');
+        expect(args.playVersion).toBe(9);
     });
 });

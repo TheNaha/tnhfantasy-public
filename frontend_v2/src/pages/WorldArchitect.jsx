@@ -29,6 +29,11 @@ import {
     useIngestStoryChained,
 } from '../hooks/useWorldVault';
 
+import CharacterCardImportPreview from '../components/characters/CharacterCardImportPreview';
+import CharacterCardImportReport from '../components/characters/CharacterCardImportReport';
+import { useAnalyzeCharacterCard, useCommitCharacterCard } from '../hooks/useCharacters';
+import OpeningPreview from '../components/world_architect/OpeningPreview';
+import { useReviewCard } from '../hooks/useWorldOnboarding';
 import CardSourceInspector from '../components/world_architect/CardSourceInspector';
 import ScenariosMappingTab from '../components/world_architect/ScenariosMappingTab';
 import StatekeeperTurn0Tab from '../components/world_architect/StatekeeperTurn0Tab';
@@ -136,72 +141,61 @@ export default function WorldArchitect() {
         }
     };
 
+    const basicPreview = useAnalyzeCharacterCard();
+    const basicCommit = useCommitCharacterCard();
+    const [basic, setBasic] = useState(null);
+    const [report, setReport] = useState(null);
+    const saving = useRef(false);
+    const readyItems = batchItems.filter((item) => item.checked && item.status === 'ready');
+    const changeItem = (id, values) => setBatchItems((list) => list.map((row) => row.id === id ? { ...row, ...values } : row));
+    const reviewed = (draft) => ({ draft, status: draft.readiness?.ready ? 'ready' : 'needs_review', checked: !!draft.readiness?.ready, error: '' });
+    const analyzeOne = async (item) => {
+        changeItem(item.id, { status: 'analyzing', error: '' });
+        try {
+            const draft = await analyzeCard.mutateAsync({ file: item.file, useVision });
+            changeItem(item.id, reviewed(draft));
+        } catch (err) {
+            changeItem(item.id, { status: 'failed', error: err.message });
+        }
+    };
     const handleRunBatchImport = async () => {
-        if (!batchFiles.length || isBatchRunning) return;
+        if (isBatchRunning || !batchFiles.length || batchItems.length) return;
         setIsBatchRunning(true);
         setErrorMsg('');
-        const initialQueue = batchFiles.map((f, idx) => ({
-            id: `${idx}-${f.name}`,
-            name: f.name,
-            file: f,
-            status: 'pending',
-            worldName: '',
-            completeness: null,
-            error: '',
-        }));
-        setBatchItems(initialQueue);
-
-        // Process up to 3 cards concurrently so large batches enrich quickly
-        // without overwhelming the LLM provider; each card creates its own world
-        // unless the user explicitly chooses to merge.
+        const queue = batchFiles.map((file) => ({ file, name: file.name, id: crypto.randomUUID(), status: 'pending' }));
+        setBatchItems(queue);
         let cursor = 0;
-        const concurrency = Math.min(3, initialQueue.length);
-        const runWorker = async () => {
-            while (cursor < initialQueue.length) {
-                const i = cursor;
-                cursor += 1;
-                const item = initialQueue[i];
-                setBatchItems((prev) =>
-                    prev.map((row, idx) => (idx === i ? { ...row, status: 'analyzing', error: '' } : row))
-                );
+        const worker = async () => { while (cursor < queue.length) await analyzeOne(queue[cursor++]); };
+        try { await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker)); }
+        finally { setIsBatchRunning(false); }
+    };
+    const commitReady = async () => {
+        if (saving.current || isBatchRunning) return;
+        saving.current = true;
+        setIsBatchRunning(true);
+        try {
+            for (const row of readyItems) {
+                changeItem(row.id, { status: 'saving' });
                 try {
-                    const bp = await analyzeCard.mutateAsync({ file: item.file, useVision });
-                    const score = bp?.completeness?.score ?? null;
-                    const wName = bp?.world?.name || 'World';
-                    setBatchItems((prev) =>
-                        prev.map((row, idx) =>
-                            idx === i ? { ...row, status: 'committing', worldName: wName, completeness: score } : row
-                        )
-                    );
-                    await commitBlueprintMut.mutateAsync({
-                        ...bp,
-                        world: { ...(bp.world || {}), mode: 'create', existing_world_id: null, auto_merge_by_name: false },
-                        launch_chat: batchLaunchChats,
-                        launch_story: false,
-                    });
-                    setBatchItems((prev) =>
-                        prev.map((row, idx) => (idx === i ? { ...row, status: 'done' } : row))
-                    );
+                    const result = await commitBlueprintMut.mutateAsync({ ...row.draft, launch_chat: batchLaunchChats, launch_story: false, interactive_launch: false });
+                    changeItem(row.id, { result, status: 'saved', checked: false, draft: null });
                 } catch (err) {
-                    setBatchItems((prev) =>
-                        prev.map((row, idx) =>
-                            idx === i ? { ...row, status: 'failed', error: err?.message || 'Import failed' } : row
-                        )
-                    );
+                    changeItem(row.id, { status: 'failed', error: err.message, checked: false });
                 }
             }
-        };
-        await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
-        setIsBatchRunning(false);
+        } finally { saving.current = false; setIsBatchRunning(false); }
     };
 
     const handleReEnrichStage = async (stage) => {
         if (!blueprint || enrichingStage) return;
+        const version = revision.current;
         setEnrichingStage(stage);
         try {
             const res = await api.post('/api/v2/world-vault/onboarding/enrich-stage', { stage, blueprint }, { timeout: 300000 });
             if (res?.blueprint) {
-                setBlueprint(res.blueprint);
+                if (version !== revision.current) return;
+                if (res.blueprint.source_type === 'character_card') editDraft(res.blueprint);
+                else setBlueprint(res.blueprint);
                 toast.success(`Re-enriched ${stage} stage`);
             }
         } catch (err) {
@@ -219,6 +213,44 @@ export default function WorldArchitect() {
 
     // Shared Editable Blueprint State
     const [blueprint, setBlueprint] = useState(null);
+    const [queueId, setQueueId] = useState(null);
+    const reviewCard = useReviewCard();
+    const revision = useRef(0);
+    const lastChecked = useRef(0);
+    const reviewSequence = useRef(0);
+    const [reviewBusy, setReviewBusy] = useState(false);
+    const editDraft = (draft) => {
+        revision.current += 1;
+        setBlueprint({ ...draft, readiness: null });
+        setReviewBusy(false);
+    };
+    // Blur checks text edits; a selection made by a button may not blur on
+    // touch screens, so also check settled selections without a paid call.
+    useEffect(() => {
+        if (blueprint?.source_type !== 'character_card' || blueprint.readiness || reviewBusy) return;
+        const timer = setTimeout(() => recheck(), 300);
+        return () => clearTimeout(timer);
+        // The edited object is the unit of work. Never retry a failed request automatically.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [blueprint]);
+
+    const recheck = async () => {
+        const version = revision.current;
+        if (!blueprint || lastChecked.current === version || reviewBusy) return;
+        const sequence = ++reviewSequence.current;
+        setReviewBusy(true);
+        try {
+            const readiness = await reviewCard.mutateAsync(blueprint);
+            if (sequence !== reviewSequence.current || version !== revision.current) return;
+            lastChecked.current = version;
+            setBlueprint((draft) => draft === blueprint ? { ...draft, readiness } : draft);
+            setErrorMsg('');
+        } catch (error) {
+            if (version === revision.current) setErrorMsg(error.message || 'The review failed. Check again.');
+        } finally {
+            if (version === revision.current) setReviewBusy(false);
+        }
+    };
     const [launchChat, setLaunchChat] = useState(true);
     const [launchStory, setLaunchStory] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
@@ -266,6 +298,37 @@ export default function WorldArchitect() {
         });
     };
 
+    const existingDraft = async (characterId) => {
+        const actor = characters.find((c) => c.id === characterId);
+        const home = worlds.find((w) => w.id === actor?.world_id);
+        if (actor?.world_id && !home?.is_shared_bucket && !home?.is_bucket) {
+            navigate(`/worlds/${actor.world_id}?view=studio&enrich=${encodeURIComponent(characterId)}`);
+            return;
+        }
+        const draft = await analyzeExistingChar.mutateAsync({ characterId, useVision });
+        editDraft({ ...draft, world: { ...draft.world, mode: 'create', auto_merge_by_name: false, existing_world_id: null },
+            characters: draft.characters.map((c) => ({ ...c, existing_character_id: null })) });
+    };
+    const analyzeBasic = async () => {
+        if (!cardFile || basicPreview.isPending) return;
+        try {
+            const raw = await basicPreview.mutateAsync({ file: cardFile });
+            setBasic({ ...raw, scopes: raw.scopes.filter((s) => s.id === 'character'),
+                match: raw.match?.by === 'identity' ? raw.match : { action: 'create' } });
+        } catch (err) { setErrorMsg(err.message); }
+    };
+    const saveBasic = async ({ matchAction }) => {
+        if (saving.current || !basic) return;
+        saving.current = true;
+        try {
+            const result = await basicCommit.mutateAsync({ file: cardFile, scope: 'character',
+                matchAction: basic.match?.by === 'identity' ? matchAction : 'create' });
+            setBasic(null);
+            setReport(result);
+        } catch (err) { setErrorMsg(err.message); }
+        finally { saving.current = false; }
+    };
+
     const handleAnalyzeCard = async (e) => {
         e.preventDefault();
         setErrorMsg('');
@@ -276,13 +339,7 @@ export default function WorldArchitect() {
                 setLaunchChat(true);
                 setLaunchStory(false);
             } else if (selectedExistingCharId) {
-                const res = await analyzeExistingChar.mutateAsync({
-                    characterId: selectedExistingCharId,
-                    useVision,
-                });
-                setBlueprint(res);
-                setLaunchChat(true);
-                setLaunchStory(false);
+                await existingDraft(selectedExistingCharId);
             } else {
                 setErrorMsg('Upload a SillyTavern card (.png/.json/.charx) or choose an existing character.');
             }
@@ -299,8 +356,7 @@ export default function WorldArchitect() {
         if (!preselectedCharId || autoAnalyzedRef.current || blueprint || characters.length === 0) return;
         if (!characters.some((c) => c.id === preselectedCharId)) return;
         autoAnalyzedRef.current = true;
-        analyzeExistingChar.mutateAsync({ characterId: preselectedCharId, useVision: true })
-            .then((res) => { setBlueprint(res); setLaunchChat(true); setLaunchStory(false); })
+        existingDraft(preselectedCharId)
             .catch((err) => setErrorMsg(err?.message || 'Failed to analyze character.'));
         // analyzeExistingChar is stable enough from the hook; blueprint/characters gate re-entry.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -598,29 +654,30 @@ export default function WorldArchitect() {
         }
     };
 
-    const handleCommitBlueprint = async () => {
-        if (!blueprint) return;
+    const handleCommitBlueprint = async (play) => {
+        if (!blueprint || saving.current || reviewBusy) return;
+        const isCard = blueprint.source_type === 'character_card';
+        if (queueId) {
+            changeItem(queueId, reviewed(blueprint));
+            setQueueId(null);
+            setBlueprint(null);
+            return;
+        }
+        if (isCard && !blueprint.readiness?.ready) return;
+        saving.current = true;
         setErrorMsg('');
         try {
-            const res = await commitBlueprintMut.mutateAsync({
-                ...blueprint,
-                launch_chat: launchChat,
-                launch_story: launchStory,
+            const res = await commitBlueprintMut.mutateAsync({ ...blueprint,
+                launch_chat: isCard ? play === true : launchChat, interactive_launch: isCard && play === true,
+                launch_story: isCard ? false : launchStory,
             });
-            if (res.chat_id) {
-                navigate(`/chat/${res.chat_id}`);
-            } else if (res.story_id) {
-                navigate(`/story/${res.story_id}`);
-            } else if (res.world_id) {
-                // There is no `/worlds/:worldId` route — the Worlds page is a
-                // list, and it takes no focus parameter. Navigating to
-                // `/worlds/${res.world_id}` landed on a route that does not
-                // exist and rendered nothing.
-                navigate('/worlds');
-            }
+            for (const warning of res.warnings || []) toast(warning);
+            if (res.chat_id) navigate(`/chat/${res.chat_id}`);
+            else if (res.story_id) navigate(`/story/${res.story_id}`);
+            else if (res.world_id) navigate(`/worlds/${res.world_id}`);
         } catch (err) {
-            setErrorMsg(err?.message || 'Failed to commit World Blueprint.');
-        }
+            setErrorMsg(err?.data?.error || err?.message || 'Unable to save. Your draft is unchanged.');
+        } finally { saving.current = false; }
     };
 
     const handleToggleTraveler = (id) => {
@@ -665,15 +722,19 @@ export default function WorldArchitect() {
 
     return (
         <div className="space-y-6 pb-20">
+            {basic && <CharacterCardImportPreview preview={basic} filename={cardFile?.name} onCancel={() => setBasic(null)}
+                committing={basicCommit.isPending} onCommit={saveBasic} error={basicCommit.error?.message} />}
+            {report && <CharacterCardImportReport {...report} filename={cardFile?.name} onClose={() => setReport(null)}
+                onEnrich={(actor) => { setReport(null); navigate(`/worlds/${actor.world_id}?view=studio&enrich=${actor.id}`); }} />}
             {/* Header */}
             <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                     <h1 className="text-xl font-extrabold text-white flex items-center gap-2">
                         <Compass className="text-emerald-400" size={24} />
-                        World Architect &amp; SillyTavern Ingestion Studio
+                        World Architect
                     </h1>
                     <p className="text-xs text-gray-400 mt-1">
-                        Dual-pane ingestion manager: inspect raw cards on the left, auto-architect and map scenarios, locations, lorebooks, and Turn-0 state on the right.
+                        Pick a beginning, see what the card supplied, and review new ideas before saving.
                     </p>
                 </div>
 
@@ -681,6 +742,9 @@ export default function WorldArchitect() {
                     <button
                         type="button"
                         onClick={() => {
+                            revision.current += 1;
+                            setQueueId(null);
+                            setReviewBusy(false);
                             setBlueprint(null);
                             setCardFile(null);
                         }}
@@ -721,8 +785,14 @@ export default function WorldArchitect() {
                             key={tab.id}
                             type="button"
                             onClick={() => {
-                                setActiveTab(tab.id);
-                                setErrorMsg('');
+                                if (tab.id !== activeTab) {
+                                    revision.current += 1;
+                                    setQueueId(null);
+                                    setBlueprint(null);
+                                    setReviewBusy(false);
+                                    setActiveTab(tab.id);
+                                    setErrorMsg('');
+                                }
                             }}
                             className={clsx(
                                 'p-3.5 rounded-xl border text-left transition-all flex items-start gap-3',
@@ -844,6 +914,8 @@ export default function WorldArchitect() {
                                     multiple
                                     accept=".png,.json,.charx"
                                     data-testid="card-upload-input"
+                                    aria-label="Upload SillyTavern cards"
+                                    disabled={isBatchRunning || isAnalyzing}
                                     onChange={(e) => {
                                         const files = Array.from(e.target.files || []);
                                         if (files.length > 1) {
@@ -919,74 +991,36 @@ export default function WorldArchitect() {
                                         type="button"
                                         data-testid="batch-import-start"
                                         onClick={handleRunBatchImport}
-                                        disabled={isBatchRunning}
+                                        disabled={isBatchRunning || batchItems.length > 0}
                                         className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-50"
                                     >
                                         {isBatchRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                                        {isBatchRunning
-                                            ? `Importing (${batchItems.filter((x) => x.status === 'done' || x.status === 'failed').length}/${batchFiles.length})…`
-                                            : `Batch Enrich & Import ${batchFiles.length} Cards`}
+                                        {batchItems.length ? 'Review queue' : `Analyze ${batchFiles.length} cards`}
                                     </button>
                                 </div>
                             ) : (
-                                <button
-                                    type="submit"
-                                    disabled={isAnalyzing}
-                                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-50"
-                                >
-                                    {isAnalyzing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                                    Analyze &amp; Launch Dual-Pane Ingestion Manager
-                                </button>
+                                <div className="flex flex-wrap gap-2">
+                                    {cardFile && <button type="button" disabled={isAnalyzing || basicPreview.isPending} className="btn-secondary" onClick={analyzeBasic}>Basic import</button>}
+                                    <button type="submit" disabled={isAnalyzing || basicPreview.isPending} className="rounded-xl bg-emerald-300 text-slate-950 px-4 min-h-11 font-semibold disabled:opacity-50">
+                                        {isAnalyzing ? 'Preparing preview…' : 'Build a playable world'}
+                                    </button>
+                                </div>
                             )}
                         </div>
-
-                        {/* Live Batch Import Progress Queue */}
-                        {batchItems.length > 0 && (
-                            <div className="mt-3 pt-3 border-t border-white/10 space-y-2" data-testid="batch-import-queue">
-                                <div className="flex items-center justify-between text-xs">
-                                    <span className="font-bold text-gray-200">
-                                        Batch Progress: {batchItems.filter((x) => x.status === 'done').length} succeeded · {batchItems.filter((x) => x.status === 'failed').length} failed / {batchItems.length}
-                                    </span>
-                                    {!isBatchRunning && (
-                                        <button
-                                            type="button"
-                                            onClick={() => navigate('/worlds')}
-                                            className="text-cyan-300 hover:text-cyan-200 font-semibold flex items-center gap-1"
-                                        >
-                                            View Worlds <ArrowRight size={13} />
-                                        </button>
-                                    )}
-                                </div>
-                                <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
-                                    {batchItems.map((item) => (
-                                        <div
-                                            key={item.id}
-                                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gray-900/80 border border-white/5 text-xs"
-                                        >
-                                            <div className="min-w-0 flex-1">
-                                                <div className="truncate font-medium text-gray-200">{item.name}</div>
-                                                {item.worldName && (
-                                                    <div className="text-2xs text-gray-400 truncate">
-                                                        World: <span className="text-emerald-300">{item.worldName}</span>
-                                                        {item.completeness != null && ` · ${item.completeness}% complete`}
-                                                    </div>
-                                                )}
-                                                {item.error && <div className="text-2xs text-red-400 truncate">{item.error}</div>}
-                                            </div>
-                                            <span className={clsx(
-                                                'px-2 py-0.5 rounded-full text-3xs font-bold uppercase shrink-0',
-                                                item.status === 'done' && 'bg-emerald-500/20 text-emerald-300',
-                                                item.status === 'failed' && 'bg-red-500/20 text-red-300',
-                                                (item.status === 'analyzing' || item.status === 'committing') && 'bg-amber-500/20 text-amber-300',
-                                                item.status === 'pending' && 'bg-white/5 text-gray-500'
-                                            )}>
-                                                {item.status}
-                                            </span>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
+                        {!!batchItems.length && <section data-testid="batch-import-queue" aria-label="Review queue" className="space-y-2">
+                            {batchItems.map((row) => <div key={row.id} className="flex flex-wrap gap-3 items-center rounded-xl bg-black/20 p-3 text-sm">
+                                <label className="flex gap-2 flex-1 items-center"><input type="checkbox" checked={!!row.checked}
+                                    disabled={isBatchRunning || row.status !== 'ready'} onChange={(e) => changeItem(row.id, { checked: e.target.checked })} />
+                                    {row.draft?.world.name || row.result?.world_name || row.name}</label>
+                                <span>{row.status.replace('_', ' ')} {row.draft && `· ${row.draft.readiness?.issues?.filter((i) => i.level === 'warning').length || 0} warnings`}</span>
+                                {row.error && <span role="alert" className="text-amber-200">{row.error}</span>}
+                                {row.draft && <button type="button" disabled={isBatchRunning} className="btn-secondary" onClick={() => { setQueueId(row.id); setBlueprint(row.draft); }}>Review</button>}
+                                {row.status === 'failed' && !row.draft && <button type="button" disabled={isBatchRunning} onClick={() => analyzeOne(row)}>Retry analysis</button>}
+                                {row.result && <button type="button" onClick={() => navigate(`/worlds/${row.result.world_id}`)}>View world</button>}
+                                {(row.result?.warnings || []).map((msg, index) => <span key={index}>{msg}</span>)}
+                            </div>)}
+                            <button type="button" disabled={isBatchRunning || !readyItems.length} className="btn-primary disabled:opacity-50" onClick={commitReady}>Create ready worlds ({readyItems.length})</button>
+                        </section>}
                     </form>
                 </div>
             )}
@@ -1061,7 +1095,7 @@ export default function WorldArchitect() {
             {(activeTab === 'card' || activeTab === 'document') && blueprint && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                     {/* LEFT PANE: SOURCE CARD INSPECTOR */}
-                    <div className="lg:col-span-5 sticky top-4 max-h-[calc(100vh-2.5rem)]">
+                    <div className="lg:col-span-5 lg:sticky top-4 max-h-[calc(100vh-2.5rem)] overflow-auto order-last lg:order-first">
                         <CardSourceInspector
                             sourceCard={blueprint.source_card || {
                                 name: blueprint.characters?.[0]?.name,
@@ -1078,8 +1112,14 @@ export default function WorldArchitect() {
                         />
                     </div>
 
-                    {/* RIGHT PANE: TARGET WORLD VAULT INTEGRATION STUDIO */}
-                    <div className="lg:col-span-7 space-y-4">
+                    {/* Reviewed cards use stable references. Document ingest keeps its chapter tools. */}
+                    {blueprint.source_type === 'character_card' ? (
+                        <div className="min-w-0 lg:col-span-7">
+                            <OpeningPreview draft={blueprint} onChange={editDraft} check={blueprint.readiness}
+                                onRecheck={recheck} saving={commitBlueprintMut.isPending} inQueue={queueId !== null}
+                                onSave={handleCommitBlueprint} busy={reviewBusy || !!enrichingStage} onReroll={handleReEnrichStage} />
+                        </div>
+                    ) : <div className="lg:col-span-7 space-y-4">
                         {/* Top Master Toolbar: [⚡ Auto-Architect All] One-Button Pipeline */}
                         <div className="glass-panel rounded-2xl p-4 border border-emerald-500/30 bg-gradient-to-r from-emerald-950/30 to-purple-950/20 shadow-xl space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1658,7 +1698,7 @@ export default function WorldArchitect() {
                                 Commit Blueprint &amp; Launch into World Vault
                             </button>
                         </div>
-                    </div>
+                    </div>}
                 </div>
             )}
 

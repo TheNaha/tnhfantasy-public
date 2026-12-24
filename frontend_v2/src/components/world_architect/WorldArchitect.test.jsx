@@ -69,6 +69,16 @@ describe('ScenariosMappingTab', () => {
         expect(screen.getByText('Default Opening')).toBeInTheDocument();
     });
 
+    it('never keeps a deselected greeting as the primary opening', () => {
+        const onChange = vi.fn();
+        render(<ScenariosMappingTab scenarios={mockScenarios} onChangeScenarios={onChange} />);
+        fireEvent.click(screen.getAllByRole('checkbox')[0]);
+        const revised = onChange.mock.calls[0][0];
+        expect(revised[0]).toMatchObject({ selected: false, is_primary: false });
+        expect(revised[1]).toMatchObject({ selected: true, is_primary: true });
+        expect(mockScenarios[0].is_primary).toBe(true);
+    });
+
     it('allows changing primary default opening scenario', () => {
         const onChange = vi.fn();
         render(<ScenariosMappingTab scenarios={mockScenarios} onChangeScenarios={onChange} />);
@@ -109,6 +119,14 @@ describe('StatekeeperTurn0Tab', () => {
 
         const lockButtons = screen.getAllByRole('button', { name: /^Locked$/ });
         expect(lockButtons.length).toBe(2);
+    });
+
+    it('resolves selected opening phase against a custom calendar', () => {
+        const onChange = vi.fn();
+        const calendar = { hours_per_day: 20, minutes_per_hour: 50, phases: [{ name: 'Mist', start_tick: 0 }, { name: 'Glow', start_tick: 73 }] };
+        render(<StatekeeperTurn0Tab snapshot={{ world_clock: { day: 2, tick: 0 } }} calendar={calendar} onChangeSnapshot={onChange} />);
+        fireEvent.change(screen.getByLabelText('Starting phase'), { target: { value: 'Glow' } });
+        expect(onChange.mock.calls[0][0].world_clock).toMatchObject({ day: 2, tick: 73, time_of_day: 'Glow' });
     });
 
     it('fires onToggleLock when lock button clicked', () => {

@@ -7,7 +7,7 @@ from typing import Any
 from infrastructure.deps import get_session_context
 from config import settings
 from core.entities import JobStatus
-from core.exceptions import NotFoundError, TTSOutputUnavailableError
+from core.exceptions import NotFoundError, TTSOutputUnavailableError, WorldConflict
 from core.pipeline_limits import MAX_AUTONOMOUS_TURNS, UPDATER_GATE_THRESHOLD
 from infrastructure.background_tasks import start_background_task
 from infrastructure.logging import get_logger
@@ -246,6 +246,84 @@ async def wait_for_gallery_outputs(
     )
 
 
+def _turn_binding(session, job_id: str, meta: dict, *, story=False):
+    """Locate the exact paid artifact. A different commit at the tip cannot stand in for it."""
+    from sqlmodel import select
+    from core.entities import Timeline, TimelineCommit, StoryBeat, Message
+    from services.play_guard import play_origin
+    from services.world_integration_service import SOURCE_JOB_ID_METADATA_KEY
+
+    if story:
+        query = (
+            select(TimelineCommit)
+            .join(StoryBeat, TimelineCommit.beat_id == StoryBeat.id)
+            .where(StoryBeat.source_job_id == job_id)
+        )
+    else:
+        query = (
+            select(TimelineCommit)
+            .join(Message, TimelineCommit.message_id == Message.id)
+            .where(
+                Message.chat_id == meta.get("chat_id"),
+                Message.message_metadata[SOURCE_JOB_ID_METADATA_KEY].as_string() == job_id,
+            )
+        )
+    previous = meta.get("play_origin") or {}
+    if previous.get("timeline_id"):
+        query = query.where(TimelineCommit.timeline_id == previous["timeline_id"])
+    commit = session.exec(query).first()
+    if not commit:
+        return None, None
+    timeline = session.get(Timeline, commit.timeline_id, populate_existing=True)
+    if timeline.head_commit_id != commit.id or (previous and timeline.play_version != previous["play_version"] + 1):
+        return commit, None
+    return commit, play_origin(timeline, meta.get("branch_id"))
+
+
+def _stale_result(session, meta, job_type):
+    from services.play_guard import matches_origin
+    from services import timeline_service as ts
+    from core.entities import Chat, Story, Timeline
+
+    if meta.get("world_disposition") == "superseded":
+        return True
+    if meta.get("play_origin"):
+        return not matches_origin(session, meta["play_origin"])
+    if job_type not in ("chat_reply", "story_continue", "state_updater", "memory_extraction", "narrator"):
+        return False
+    ident = meta.get("chat_id") or meta.get("story_id")
+    if not ident:
+        return False
+    owner = session.get(Chat if meta.get("chat_id") else Story, ident)
+    if not owner or not getattr(owner, "timeline_id", None):
+        return False
+    timeline = session.get(Timeline, owner.timeline_id)
+    tip = ts.tip_commit(session, timeline) if timeline else None
+    return bool(tip and tip.id != timeline.head_commit_id)
+
+
+async def _supersede(job_service, job_id, metadata, outputs, provider_id, load_balancer):
+    """Keep the original paid output on Job, but never resend its content as a live reply."""
+    await job_service.update_job(
+        job_id,
+        status=JobStatus.COMPLETED,
+        outputs=outputs,
+        progress=100,
+        overall_progress=100,
+        provider_id=provider_id,
+        metadata_={**metadata, "world_disposition": "superseded"},
+        event_extra={
+            "world_disposition": "superseded",
+            "outputs": [],
+            "content": None,
+            "metadata": {"world_disposition": "superseded"},
+        },
+    )
+    if load_balancer and provider_id:
+        await load_balancer.report_success(provider_id)
+        await load_balancer.release_job(provider_id)
+
+
 async def finalize_persisted_job_outputs(
     *,
     job_service,
@@ -418,7 +496,24 @@ async def finalize_persisted_job_outputs(
                 # an evicted JOB_COMPLETED for an illustration left a paid job
                 # marked COMPLETED, images in `assets` and the gallery, and
                 # nothing in the conversation.
+                if (
+                    finalize_metadata.get("world_disposition") == "superseded"
+                    or (event_extra or {}).get("world_disposition") == "superseded"
+                    or ((event_extra or {}).get("applied") or {}).get("world_disposition") == "superseded"
+                ):
+                    await _supersede(active_job_service, job_id, finalize_metadata, outputs, provider_id, load_balancer)
+                    return
                 if event_extra and event_extra.get("type") in _PRECOMPLETION_PERSISTED_TYPES:
+                    if _stale_result(reconcile_session, finalize_metadata, event_extra["type"]):
+                        # A retried notification for an existing reply need not own today's head.
+                        existing, _ = _turn_binding(
+                            reconcile_session, job_id, finalize_metadata, story=event_extra["type"] == "story_continue"
+                        )
+                        if existing is None:
+                            await _supersede(
+                                active_job_service, job_id, finalize_metadata, outputs, provider_id, load_balancer
+                            )
+                            return
                     from services.world_integration_service import _EVENT_DISPATCH
 
                     job_metadata = finalize_metadata
@@ -528,6 +623,9 @@ async def finalize_persisted_job_outputs(
                         task_name=f"asset_enrich:{job_id}",
                         timeout=None,
                     )
+            except WorldConflict:
+                reconcile_session.rollback()
+                await _supersede(active_job_service, job_id, finalize_metadata, outputs, provider_id, load_balancer)
             except Exception as exc:
                 logger.error(
                     "job_finalize_failed", job_id=job_id, provider_id=provider_id, error=str(exc), exc_info=True
@@ -718,6 +816,20 @@ async def _finalize_llm_job(
     outputs: list,
 ) -> None:
     job_type = _classify_llm_job_type(job, final_result)
+    origin_session = getattr(job_service, "session", None)
+    meta = job.metadata_ or {}
+    if origin_session is not None and _stale_result(origin_session, meta, job_type):
+        # Cancellation and stale work are distinct: the latter is a complete paid result.
+        await finalize_persisted_job_outputs(
+            job_service=job_service,
+            job_id=job_id,
+            outputs=outputs,
+            provider_id=provider_id,
+            load_balancer=load_balancer,
+            await_completion=True,
+            event_extra={"type": job_type, "world_disposition": "superseded"},
+        )
+        return
 
     if job_type == "impersonation":
         imp_text = (extract_first_text(final_result) or "").strip()
@@ -838,6 +950,8 @@ async def _finalize_llm_job(
                 raw_text=text,
                 triggered_gates=triggered_gates,
                 commit_id=commit_id,
+                play_origin=meta.get("play_origin"),
+                elapsed_ticks=meta.get("elapsed_ticks"),
             )
             _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
             await finalize_persisted_job_outputs(
@@ -867,6 +981,8 @@ async def _finalize_llm_job(
                 raw_text=text,
                 triggered_gates=triggered_gates,
                 commit_id=commit_id,
+                play_origin=meta.get("play_origin"),
+                elapsed_ticks=meta.get("elapsed_ticks"),
                 cutaway_mode=cutaway_mode,
                 cutaway_character_names=cutaway_character_names,
                 cutaway_location_label=cutaway_location_label,
@@ -887,8 +1003,16 @@ async def _finalize_llm_job(
                 "applied": applied_summary,
             },
         )
-        # Decoupled Scene-Transition Narrator (runs independently of max_autonomous_turns
-        # whenever Location, Time Phase, or Weather shifts, with a 3-message cooldown).
+        # The old token cannot authorize the next child. Only the transaction
+        # that sealed this turn can supply its new origin, never a fresh read.
+        post_origin = (applied_summary or {}).get("play_origin")
+        if (
+            (applied_summary or {}).get("world_disposition") == "superseded"
+            or (meta.get("play_origin") and not post_origin)
+            or meta.get("is_cutaway")
+            or meta.get("cutaway_mode")
+        ):
+            return
         if not pending_chain and chat_id and hasattr(job_service, "session") and job_service.session:
             try:
                 from services.pipeline_stages import maybe_enqueue_scene_transition_narrator
@@ -900,7 +1024,10 @@ async def _finalize_llm_job(
                     character_id=character_id,
                     triggered_gates=triggered_gates,
                     applied_summary=applied_summary if isinstance(applied_summary, dict) else None,
-                    branch_id=(job.metadata_ or {}).get("branch_id"),
+                    branch_id=meta.get("branch_id"),
+                    play_origin=post_origin,
+                    commit_id=commit_id,
+                    elapsed_ticks=meta.get("elapsed_ticks"),
                 )
             except Exception as narr_exc:
                 logger.warning("scene_transition_narrator_hook_failed", chat_id=chat_id, error=str(narr_exc))
@@ -919,6 +1046,9 @@ async def _finalize_llm_job(
                         "job_service": job_service,
                         "chat_id": chat_id,
                         "character_id": character_id,
+                        "play_origin": post_origin,
+                        "commit_id": commit_id,
+                        "elapsed_ticks": meta.get("elapsed_ticks"),
                         "last_speaker": pending_chain.get("last_speaker", "character"),
                         "current_turns": int(pending_chain.get("turn", 1)),
                         "max_turns": int(pending_chain.get("max_turns", MAX_AUTONOMOUS_TURNS)),
@@ -965,6 +1095,11 @@ async def _finalize_llm_job(
                 timeline_id=_mem_tl_id,
                 commit_seq=_mem_tl_seq,
                 source_kind="turn" if _mem_tl_id else "canon",
+                play_origin=meta.get("play_origin"),
+                audience=meta.get("source_audience"),
+                branch_id=meta.get("branch_id"),
+                source_chat_id=meta.get("source_chat_id") or _mem_chat_id,
+                viewer=meta.get("source_viewer"),
             )
         _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
         await finalize_persisted_job_outputs(
@@ -1063,7 +1198,9 @@ async def _finalize_llm_job(
             try:
                 from services.chat_utils import substitute_tavern_vars
 
-                _macro_chat_id = (job.metadata_.get("chat_id") if job.metadata_ else None) or final_result.get("chat_id")
+                _macro_chat_id = (job.metadata_.get("chat_id") if job.metadata_ else None) or final_result.get(
+                    "chat_id"
+                )
                 _ms = getattr(job_service, "session", None)
                 if _macro_chat_id and _ms is not None:
                     from core.entities import Character as _MacroChar
@@ -1108,7 +1245,12 @@ async def _finalize_llm_job(
             # metadata (`budget_metadata_for`, and the depth beside it), so the
             # metadata path is the one that carries the user's setting.
             max_depth = get_max_agentic_depth(metadata=metadata)
-            if metadata.get("agentic") and metadata.get("orchestrator_depth", 0) < max_depth:
+            if (
+                metadata.get("agentic")
+                and not metadata.get("suppress_chain")
+                and not metadata.get("is_cutaway")
+                and metadata.get("orchestrator_depth", 0) < max_depth
+            ):
                 allowed_tools = {
                     t.get("function", {}).get("name")
                     for t in ((job.workflow or {}).get("tools") or [])
@@ -1198,7 +1340,11 @@ async def _finalize_llm_job(
             )
             return
 
-        if job_type in ("story_continue", "chat_reply") and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
+        if (
+            job_type in ("story_continue", "chat_reply")
+            and not (assistant_content or "").strip()
+            and not assistant_output.get("tool_calls")
+        ):
             _meta = dict(job.metadata_ or {})
             if not _meta.get("empty_retry_attempted"):
                 retry_wf = dict(job.workflow or {})
@@ -1206,11 +1352,7 @@ async def _finalize_llm_job(
                 # provider's configured output limit and instead rotate to the
                 # next configured fallback target (e.g. omniroute tokenharbor)
                 # when a provider hits capacity and returns an empty completion.
-                _fallbacks = list(
-                    retry_wf.get("_llm_fallback_targets")
-                    or _meta.get("llm_fallback_targets")
-                    or []
-                )
+                _fallbacks = list(retry_wf.get("_llm_fallback_targets") or _meta.get("llm_fallback_targets") or [])
                 _cur_idx = int(_meta.get("llm_target_index") or 0)
                 _next_target = None
                 for _cand in _fallbacks:
@@ -1317,102 +1459,44 @@ async def _finalize_llm_job(
         load_balancer=load_balancer,
         process_image_background_fn=None,
         event_extra=event_extra,
-        await_completion=job_type in ("chat_reply", "narrator"),
+        await_completion=job_type in ("chat_reply", "narrator", "story_continue"),
     )
 
-    # Timeline commit (chat turns only): the reply message now exists, so the
-    # turn gets its commit — open, carrying the pre-Statekeeper snapshot; the
-    # statekeeper seals it with its post-turn snapshot + journal entry when it
-    # applies. Failure-isolated: a commit failure must never fail a paid turn.
-    # Scoped to the job's branch like every other post-turn read below.
-    if job_type == "chat_reply":
+    binding, bound_origin = None, None
+    job_meta = job.metadata_ or {}
+    play_session = getattr(job_service, "session", None)
+    if job_type in ("chat_reply", "story_continue", "narrator") and play_session is not None:
+        if job_meta.get("world_disposition") == "superseded":
+            return
+        if job_meta.get("play_origin") or job_meta.get("chat_id") or job_meta.get("story_id"):
+            binding, bound_origin = _turn_binding(play_session, job_id, job_meta, story=job_type == "story_continue")
+            if (binding is not None or job_meta.get("play_origin")) and not bound_origin:
+                return
+            if binding is not None and binding.sealed_at is not None:
+                return
+    elapsed_ticks = job_meta.get("elapsed_ticks")
+    if elapsed_ticks is None:
+        from services import timeline_service as _ts
+
+        elapsed_ticks = (
+            0
+            if job_meta.get("is_cutaway")
+            else (
+                _ts.STORY_BEAT_BASELINE_TICKS
+                if job_type == "story_continue" or job_meta.get("entry_mode") in ("prose", "narrative_beat")
+                else _ts.CHAT_TURN_BASELINE_TICKS
+            )
+        )
+    if binding is not None and job_type == "chat_reply" and not job_meta.get("is_cutaway"):
+        from services.episodic_memory_service import compress_chat_episodes_if_needed
+
         try:
-            _chat_id = job.metadata_.get("chat_id") if job.metadata_ else None
-            _session = getattr(job_service, "session", None)
-            if _chat_id and _session is not None:
-                import copy as _copy
-
-                from core.entities import Chat as _Chat
-                from infrastructure.repositories.message_repo import MessageRepository as _MsgRepo
-                from services import timeline_service as _ts
-
-                _chat = _session.get(_Chat, _chat_id)
-                _timeline = _ts.timeline_for_chat(_session, _chat) if _chat else None
-                if _timeline is not None:
-                    _recent = _MsgRepo(_session).list_by_chat(
-                        _chat_id,
-                        limit=2,
-                        newest_first=True,
-                        branch_id=(job.metadata_ or {}).get("branch_id"),
-                    )
-                    _reply = next(
-                        (
-                            m
-                            for m in reversed(_recent)
-                            if (m.role.value if hasattr(m.role, "value") else str(m.role)) != "user"
-                        ),
-                        None,
-                    )
-                    if _reply is None:
-                        logger.warning("timeline_commit_skipped_no_reply", job_id=job_id, chat_id=_chat_id)
-                    else:
-                        from core.entities import World as _World
-                        from services.updater_service import snapshot_copy as _snap_copy
-
-                        _snap = _snap_copy(_chat.state_snapshot)
-                        _clock = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
-                        _tl_world = _session.get(_World, _timeline.world_id) if _timeline.world_id else None
-                        _new_day, _new_tick, _new_phase = _ts.advance_clock_ticks(
-                            _tl_world,
-                            day=_clock.get("day") if isinstance(_clock.get("day"), int) else _timeline.start_day,
-                            tick=_clock.get("tick") if isinstance(_clock.get("tick"), int) else _timeline.start_tick,
-                            phase=_clock.get("time_of_day") or _timeline.start_phase,
-                            delta_ticks=_ts.CHAT_TURN_BASELINE_TICKS,
-                        )
-                        _clock["day"] = _new_day
-                        _clock["tick"] = _new_tick
-                        _clock["time_of_day"] = _new_phase
-                        if _chat.story_location and not _clock.get("location"):
-                            _clock["location"] = _chat.story_location
-                        _snap["world_clock"] = _clock
-                        _chat.state_snapshot = _snap
-                        _chat.story_time = _ts.format_clock_tick(_tl_world, _new_day, _new_tick)
-                        _session.add(_chat)
-                        _ts.append_commit(
-                            _session,
-                            _timeline,
-                            kind="chat_turn",
-                            message_id=_reply.id,
-                            snapshot_after=_copy.deepcopy(_snap),
-                            clock_day=_new_day,
-                            clock_phase=_new_phase,
-                            clock_tick=_new_tick,
-                            clock_location_id=_chat.location_id,
-                            clock_location_label=_clock.get("location") or _chat.story_location,
-                            summary=_snap.get("scene_summary"),
-                        )
-                        _session.commit()
-                        try:
-                            from services.episodic_memory_service import compress_chat_episodes_if_needed
-
-                            await compress_chat_episodes_if_needed(_session, _chat.id, force=False)
-                        except Exception as _ep_exc:
-                            # Log (was bare pass): compression failure is
-                            # non-fatal to the turn but must be visible, and
-                            # the session may be poisoned by a failed commit
-                            # inside — roll back so the outer handler's
-                            # rollback stays meaningful (audit S-B2).
-                            logger.warning("episodic_compress_failed", chat_id=_chat.id, error=str(_ep_exc))
-                            try:
-                                _session.rollback()
-                            except Exception:
-                                pass
-        except Exception as _exc:
-            try:
-                _session.rollback()
-            except Exception:
-                pass
-            logger.warning("timeline_commit_failed", job_id=job_id, error=str(_exc))
+            await compress_chat_episodes_if_needed(
+                play_session, job_meta["chat_id"], branch_id=job_meta.get("branch_id")
+            )
+        except Exception as exc:
+            play_session.rollback()
+            logger.warning("episodic_compress_failed", job_id=job_id, error=str(exc))
 
     if job_type == "story_continue":
         try:
@@ -1423,13 +1507,21 @@ async def _finalize_llm_job(
             if _story_id and _beat_text and _session is not None:
                 from services.updater_service import enqueue_story_state_updater_if_needed
 
-                await enqueue_story_state_updater_if_needed(
+                updater_id = await enqueue_story_state_updater_if_needed(
                     _session,
+                    commit_id=binding.id if binding else None,
+                    play_origin=bound_origin,
+                    elapsed_ticks=elapsed_ticks,
                     story_id=_story_id,
                     chapter_id=_chapter_id,
                     beat_content=_beat_text,
                     job_service=job_service,
                 )
+                if not updater_id and binding is not None:
+                    from services import timeline_service as _ts
+
+                    _ts.seal_commit(_session, binding)
+                    _session.commit()
         except Exception as _story_upd_exc:
             logger.warning("story_state_updater_post_beat_failed", job_id=job_id, error=str(_story_upd_exc))
 
@@ -1441,12 +1533,41 @@ async def _finalize_llm_job(
         # deletes the messages it was built from — so deduplication downstream
         # cannot be relied on to catch every reworded duplicate. Set by
         # `generate_swipe` and `regenerate_reply`.
+        if job_meta.get("is_cutaway") or job_meta.get("suppress_chain"):
+            if binding and job_meta.get("is_cutaway") and not job_meta.get("skip_state_update"):
+                from services.updater_service import enqueue_state_updater_if_needed
+                from services.decision_schema import DirectorDecisionResult
+
+                queued = await enqueue_state_updater_if_needed(
+                    play_session,
+                    chat_id=chat_id,
+                    character_id=None,
+                    job_service=job_service,
+                    decision=DirectorDecisionResult(
+                        should_run_updater=True, triggered_gates=["characters", "world_and_memory"]
+                    ),
+                    branch_id=job_meta.get("branch_id"),
+                    commit_id=binding.id,
+                    play_origin=bound_origin,
+                    elapsed_ticks=elapsed_ticks,
+                    cutaway_mode=True,
+                    force=True,
+                    cutaway_character_names=job_meta.get("cutaway_character_names"),
+                    cutaway_location_label=job_meta.get("cutaway_location_label"),
+                )
+                if queued:
+                    return
+            if binding and binding.sealed_at is None:
+                from services.timeline_service import seal_commit
+
+                seal_commit(play_session, binding)
+                play_session.commit()
+            return
         if job.metadata_ and job.metadata_.get("suppress_memory_extraction"):
             logger.debug("memory_extraction_suppressed", job_id=job_id, chat_id=chat_id)
         elif chat_id and hasattr(job_service, "session") and job_service.session:
             try:
                 from core.entities import Chat, Character
-                from infrastructure.repositories.message_repo import MessageRepository
 
                 session = job_service.session
                 chat_obj = session.get(Chat, chat_id)
@@ -1457,20 +1578,11 @@ async def _finalize_llm_job(
                         if (character_id or chat_obj.character_id)
                         else None
                     )
-                    msg_repo = MessageRepository(session)
-                    # Scoped to the job's branch, like every other post-turn
-                    # read. `create_branch` copies messages with their
-                    # originals' `chat_id` AND `created_at`, so an unscoped read
-                    # interleaves every branch: the Director saw a conversation
-                    # that never happened in one thread, and the audit's
-                    # "already the transcript tail?" test could match another
-                    # branch's copy and re-introduce the duplicate it exists to
-                    # prevent.
-                    recent_msgs_objs = msg_repo.list_by_chat(
-                        chat_id,
-                        limit=8,
-                        newest_first=True,
-                        branch_id=(job.metadata_ or {}).get("branch_id"),
+                    from services.chat_utils import history_at_head
+
+                    viewer = f"character:{character_id}" if character_id else "persona"
+                    recent_msgs_objs = history_at_head(
+                        session, chat_obj, viewer=viewer, limit=8, branch_id=job_meta.get("branch_id")
                     )
                     recent_msgs = [
                         {
@@ -1510,6 +1622,10 @@ async def _finalize_llm_job(
                             "chat_id": chat_id,
                             "character_id": character_id,
                             "branch_id": (job.metadata_ or {}).get("branch_id"),
+                            "commit_id": binding.id if binding else None,
+                            "play_origin": bound_origin,
+                            "elapsed_ticks": elapsed_ticks,
+                            "is_cutaway": bool(job_meta.get("is_cutaway")),
                             "assistant_content": assistant_content,
                             "final_result": final_result,
                             "outputs": outputs,
@@ -1534,7 +1650,10 @@ async def _finalize_llm_job(
                     # the enqueue returned None.
                     audit_decision = pipeline_ctx.get("audit_decision")
                     updater_job_id = pipeline_ctx.get("updater_job_id")
-                    if not updater_job_id and audit_decision is None:
+                    from services.play_guard import matches_origin
+
+                    can_extract = not job_meta.get("is_cutaway") and matches_origin(session, bound_origin)
+                    if can_extract and not updater_job_id and audit_decision is None:
                         # The audit did NOT ANSWER — the stage failed. The
                         # gate could not be evaluated at all, so extract rather
                         # than lose the turn's memory because a gate never
@@ -1550,7 +1669,8 @@ async def _finalize_llm_job(
                                 branch_id=(job.metadata_ or {}).get("branch_id"),
                             )
                     elif (
-                        not updater_job_id
+                        can_extract
+                        and not updater_job_id
                         and audit_decision is not None
                         and audit_decision.updater_gates.get("gate_durable_memory", 0.0) >= UPDATER_GATE_THRESHOLD
                         and (character_id or chat_obj.character_id)
@@ -1579,12 +1699,9 @@ async def _finalize_llm_job(
                     try:
                         from services import timeline_service as _ts_seal
 
-                        _tl_seal = _ts_seal.timeline_for_chat(session, chat_obj)
-                        if _tl_seal is not None:
-                            _open = _ts_seal.latest_commit(session, _tl_seal, kind="chat_turn", open_only=True)
-                            if _open is not None:
-                                _ts_seal.seal_commit(session, _open)
-                                session.commit()
+                        if binding is not None and binding.sealed_at is None:
+                            _ts_seal.seal_commit(session, binding)
+                            session.commit()
                     except Exception as _seal_exc:
                         try:
                             session.rollback()

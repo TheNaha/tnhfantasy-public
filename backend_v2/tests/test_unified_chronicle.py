@@ -141,8 +141,8 @@ def test_cutaway_statekeeper_locks_user_location_and_inventory(session):
     assert chat.story_location == "Lantern Tavern"
     assert chat.state_snapshot.get("character_outfit") == "Oilskin cloak"
     assert chat.state_snapshot.get("inventory") == ["Brass compass"]
-    # World state & off-screen consequence threads still advance:
-    assert chat.state_snapshot.get("weather") == "Heavy coastal gale"
+    # The weather at a cutaway cannot overwrite the foreground weather.
+    assert chat.state_snapshot.get("weather") is None
     threads = chat.state_snapshot.get("consequence_threads") or []
     assert any("warrant" in str(t.get("summary", "")).lower() for t in threads)
 
@@ -160,7 +160,9 @@ def test_chronicle_prose_revisions_chapters_book_and_publish(client, session):
     assert r_ch.json()["kind"] == "chapter_divider"
 
     # 2. Seed a Dialogue turn directly
-    m_user = Message(chat_id=chat.id, role=MessageRole.USER, kind=MessageKind.USER, content="Do you trust the magistrate?")
+    m_user = Message(
+        chat_id=chat.id, role=MessageRole.USER, kind=MessageKind.USER, content="Do you trust the magistrate?"
+    )
     m_char = Message(
         chat_id=chat.id,
         role=MessageRole.CHAR,
@@ -263,6 +265,8 @@ def test_upgrade_legacy_story_to_unified_chronicle(client, session):
         character_ids=[char.id],
         location_ids=[tavern.id],
         memory="Elena keeps a secret chart.",
+        state_snapshot={"inventory": ["Telescope"]},
+        persona_name="Cora",
     )
     session.add(story)
     session.flush()
@@ -296,6 +300,12 @@ def test_upgrade_legacy_story_to_unified_chronicle(client, session):
 
     # Original legacy Story remains intact
     assert session.get(Story, story.id) is not None
+
+    scene = client.get(f"/api/v2/timelines/{data['timeline_id']}/scene").json()
+    assert scene["location"]["id"] == tavern.id
+    assert scene["persona"]["name"] == "Cora"
+    assert "Telescope" in str(scene["inventory"])
+    assert "secret chart" not in str(scene)
 
     # New Unified Chronicle renders cleanly via Book View
     r_book = client.get(f"/api/v2/chats/{data['chat_id']}/book")
@@ -346,7 +356,7 @@ def test_chronicle_action_and_compile_jobs_do_not_leak_into_chat_timeline():
     assert 'job_type in ("story_action", "story_compile")' in src
 
 
-def test_updater_read_phase_skips_dividers_and_labels_offscreen_cutaways(session):
+def test_on_scene_updater_excludes_dividers_and_offscreen_cutaways(session):
     from services.updater_service import _updater_read_phase
 
     _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
@@ -385,13 +395,10 @@ def test_updater_read_phase_skips_dividers_and_labels_offscreen_cutaways(session
 
     read_res = _updater_read_phase(session, chat.id, char.id, None)
     assert read_res is not None
-    _chat, _character, _char_name, user_name, recent_lines = read_res
+    _chat, _character, _char_name, _user_name, recent_lines = read_res
     joined = "\n".join(recent_lines)
     assert "Chapter I — Harbor Fog" not in joined
-    assert "[OFF-SCREEN CUTAWAY at Black Citadel" in joined
-    assert f"{user_name} and on-scene characters are NOT here" in joined
-    assert "DO NOT update story_location, outfit, or inventory from this passage" in joined
-    assert "Lord Vane stamped a secret warrant." in joined
+    assert "secret warrant" not in joined and "Black Citadel" not in joined
     assert "Rowan: I inspect the brass compass by the fire." in joined
 
 
@@ -433,7 +440,7 @@ def test_cutaway_epistemic_known_by_and_memory_isolation(session, monkeypatch):
     monkeypatch.setattr(
         upd_mod,
         "create_memories_from_extraction",
-        lambda s, cid, mems, **_kw: (mem_calls.append((cid, mems)) or len(mems)),
+        lambda s, cid, mems, **_kw: mem_calls.append((cid, mems)) or len(mems),
     )
 
     _world, _tavern, _citadel, char, rival, chat = _seed_world_and_chat(session)
@@ -525,7 +532,10 @@ def test_chronicle_epub_export_recap_and_cover_plate(client, session):
     assert r_book.json()["chapters"][0]["cover_image_path"] == "outputs/wharf_plate.png"
 
     # Recap endpoint returns zero-LLM re-entry summary
-    r_recap = client.get(f"/api/v2/chats/{chat.id}/recap")
+    play = client.get(f"/api/v2/chats/{chat.id}/recap").json()
+    assert play["beat_count"] == 2 and play["cutaway_count"] == 0
+    assert "silent decree" not in str(play)
+    r_recap = client.get(f"/api/v2/chats/{chat.id}/recap?view=director")
     assert r_recap.status_code == 200
     recap = r_recap.json()
     assert recap["beat_count"] == 3
@@ -598,17 +608,13 @@ def test_clock_explicit_tick_rollback_does_not_jump_day():
     cal = resolve_calendar(None)
     # Late concurrent Statekeeper sending 12:52 (772) when clock is at 13:02 (782)
     # must NOT jump Day 1 -> Day 2.
-    day, tick, phase = _resolve_monotonic_clock(
-        cal, prior_day=1, prior_tick=782, new_day=1, explicit_tick=772
-    )
+    day, tick, phase = _resolve_monotonic_clock(cal, prior_day=1, prior_tick=782, new_day=1, explicit_tick=772)
     assert day == 1
     assert tick == 782
     assert phase
 
     # Genuine midnight wrap (23:30 -> 00:15) MUST still advance Day 1 -> Day 2.
-    day2, tick2, _phase2 = _resolve_monotonic_clock(
-        cal, prior_day=1, prior_tick=1410, new_day=1, explicit_tick=15
-    )
+    day2, tick2, _phase2 = _resolve_monotonic_clock(cal, prior_day=1, prior_tick=1410, new_day=1, explicit_tick=15)
     assert day2 == 2
     assert tick2 == 15
 
@@ -639,7 +645,11 @@ def test_updater_skips_auto_create_for_prose_location_descriptions(session):
 def test_recap_trims_at_word_boundary_and_detects_world_pulse(client, session):
     _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
     long_summary = ("alpha beta gamma delta epsilon zeta eta theta " * 10).strip()
-    chat.state_snapshot = {**(chat.state_snapshot or {}), "scene_summary": long_summary}
+    chat.state_snapshot = {
+        **(chat.state_snapshot or {}),
+        "scene_summary": long_summary,
+        "scene_summary_audience": ["persona"],
+    }
     session.add(chat)
     session.add(
         Message(
@@ -762,5 +772,5 @@ def test_fate_roll_thread_excludes_absent_offscreen_characters(client, session):
     threads = (chat.state_snapshot or {}).get("consequence_threads") or []
     fate_threads = [t for t in threads if str(t.get("id", "")).startswith("fate_perception_")]
     assert len(fate_threads) == 1
-    assert char.name in fate_threads[0]["witnesses"]
-    assert rival.name not in fate_threads[0]["witnesses"]
+    assert "character:" + char.id in fate_threads[0]["witnesses"]
+    assert "character:" + rival.id not in fate_threads[0]["witnesses"]

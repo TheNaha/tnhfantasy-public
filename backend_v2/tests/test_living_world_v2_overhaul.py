@@ -242,7 +242,8 @@ class TestSimulationLensesAndContextBuilder:
         assert "Tired programmer on a day off" in joined
         assert "Landlord Sato" in joined
         assert "Delivery Courier" in joined
-        assert "The hallway lights flickered" in joined
+        # A tenant's interface cannot inherit the landlord's private observation.
+        assert "The hallway lights flickered" not in joined
         assert "Active World Lenses" in joined
 
 
@@ -268,6 +269,7 @@ class TestWorldLedgerPulseAndPromote:
                     {
                         "id": "tail_rumor",
                         "summary": "Whispered rumors of an unregistered catgirl in Market Row.",
+                        "visibility": "public",
                         "scope": "local",
                         "witnesses": ["Merchant Vosk"],
                         "status": "active",
@@ -400,7 +402,20 @@ class TestWorldLedgerPulseAndPromote:
 
         captured = {}
 
-        async def _fake_enqueue(_session, *, chat_id, character_id, decision, job_service, pending_chain=None, branch_id=None):
+        async def _fake_enqueue(
+            _session,
+            *,
+            chat_id,
+            character_id,
+            decision,
+            job_service,
+            pending_chain=None,
+            branch_id=None,
+            cutaway_mode=False,
+            cutaway_character_names=None,
+            cutaway_location_label=None,
+        ):
+            assert not cutaway_mode and not cutaway_character_names and not cutaway_location_label
             captured["chat_id"] = chat_id
             captured["should_run"] = decision.should_run_updater
             captured["gates"] = list(decision.triggered_gates)
@@ -523,7 +538,12 @@ class TestWorldLedgerPulseAndPromote:
             world_id=w.id,
             story_location="Chamber 09 (Courtroom)",
             state_snapshot={
-                "world_clock": {"day": 1, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09 (Courtroom)"},
+                "world_clock": {
+                    "day": 1,
+                    "tick": 720,
+                    "time_of_day": "Afternoon",
+                    "location": "Chamber 09 (Courtroom)",
+                },
             },
         )
         session.add(chat)
@@ -602,42 +622,60 @@ class TestWorldLedgerPulseAndPromote:
         assert after["due_day"] == 14 and after["due_tick"] == 750
 
     @pytest.mark.asyncio
-    async def test_world_pulse_uses_valid_structured_json_kwargs(self, session: Session, monkeypatch):
-        from types import SimpleNamespace
-        from services import living_world_service as lws
-        import services.structured_llm as sllm
+    async def test_world_pulse_only_judges_ambiguous_plans_once(self, session, monkeypatch):
+        from services import world_onboarding_service as onboarding
+        from services.living_world_service import run_world_pulse
+        from core.entities import Chat, Character, Location, World
 
-        captured = {}
+        calls = []
 
-        async def _fake_run(session, *, schema_model, system_prompt, user_content, max_tokens=None, temperature=0.25, timeout=30.0, max_repairs=1):
-            captured["user_content"] = user_content
-            return SimpleNamespace(
-                meanwhile="Clerk Tobb quietly bolts the side hatch while LEX-09 logs the recess timestamp.",
-                thread_updates=[],
-            )
+        async def judge(*args, **kwargs):
+            calls.append(kwargs)
+            return {
+                "operations": [],
+                "risk": 0.0,
+                "difficulty": 1,
+                "conflicts": [],
+                "plan_results": [{"id": f"p{i}", "outcome": "completed"} for i in range(3)],
+            }, "synthetic"
 
-        monkeypatch.setattr(sllm, "run_structured_json", _fake_run)
-        w = World(name="Pulse LLM World")
-        session.add(w)
+        monkeypatch.setattr(onboarding, "_run_llm_json", judge)
+        world = World(name="Quiet court")
+        session.add(world)
         session.flush()
-        chat = Chat(
-            name="Pulse LLM Run",
-            world_id=w.id,
-            story_location="Chamber 09",
-            state_snapshot={
-                "world_clock": {"day": 1, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09"},
-                "consequence_threads": [
-                    {"id": "tobb_bribe", "summary": "Tobb was bribed.", "scope": "local", "status": "active"}
-                ],
-            },
-        )
-        session.add(chat)
+        place = Location(name="Court", world_id=world.id)
+        actor = Character(world_id=world.id, name="Clerk", default_location=place.name)
+        chat = Chat(name="Trial", world_id=world.id)
+        session.add_all([place, actor, chat])
         session.flush()
+        plans = [
+            {
+                "id": f"p{i}",
+                "actor_id": actor.id,
+                "location_id": place.id,
+                "goal": "Contest the charge",
+                "action": "attempt",
+                "status": "pending",
+                "due_day": 1,
+                "due_tick": 720 + i,
+            }
+            for i in range(3)
+        ]
         tl = timeline_service.create_timeline(
-            session, world_id=w.id, kind="chat", chat_id=chat.id, start_day=1, start_tick=720, start_phase="Afternoon"
+            session,
+            world_id=world.id,
+            kind="chat",
+            chat_id=chat.id,
+            start_tick=600,
+            start_location_id=place.id,
+            initial_snapshot={"npc_plans": plans, "world_clock": {"day": 1, "tick": 600}},
         )
         session.commit()
-
-        res = await lws.run_world_pulse(session, tl, minutes_elapsed=30, reason="Recess", use_llm=True)
-        assert "tobb_bribe" in captured["user_content"]
-        assert "Clerk Tobb quietly bolts the side hatch" in res["chronicle"]
+        await run_world_pulse(session, tl, minutes_elapsed=30, use_llm=True)
+        assert not calls
+        await run_world_pulse(session, tl, minutes_elapsed=120, use_llm=True)
+        assert len(calls) == 1 and calls[0]["kind"] == "state_updater"
+        session.refresh(chat)
+        assert [p["status"] for p in chat.state_snapshot["npc_plans"]] == ["completed"] * 3
+        await run_world_pulse(session, tl, minutes_elapsed=120, use_llm=True)
+        assert len(calls) == 1

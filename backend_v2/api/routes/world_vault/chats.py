@@ -4,7 +4,7 @@ import json
 import math
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import Response
@@ -62,7 +62,9 @@ from core.upload_validation import (
     read_upload_bounded,
     require_declared_size,
 )
+from services.play_guard import capture_origin, require_origin
 from services.chat_utils import (
+    history_at_head,
     history_row_limit,
     insert_world_state_marker,
     link_embedded_lorebook,
@@ -165,15 +167,9 @@ def _chat_context_prep_sync(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    past_messages = list(
-        session.exec(
-            select(Message)
-            .where(Message.chat_id == chat_id)
-            .order_by(Message.created_at.desc())
-            .limit(MAX_CONTEXT_MESSAGES)
-        ).all()
+    past_messages = history_at_head(
+        session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=MAX_CONTEXT_MESSAGES
     )
-    past_messages.reverse()
 
     characters = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
 
@@ -386,6 +382,7 @@ class CreateChatRequest(BaseModel):
 
 
 class SendMessageRequest(BaseModel):
+    play_version: int | None = Field(default=None, ge=0)
     role: MessageRole
     content: str
     image_path: str | None = None
@@ -944,9 +941,7 @@ def create_chat(
             raise NotFoundError("Timeline", anchor_commit.timeline_id)
         if req.world_id and req.world_id != source_timeline.world_id:
             raise ValidationError("Forked chat must belong to the source timeline's world.")
-        snap_at_anchor, _ = _timeline_service.snapshot_at(session, anchor_commit)
-        if isinstance(snap_at_anchor, dict) and snap_at_anchor:
-            inherited_snapshot = snapshot_copy(snap_at_anchor)
+        inherited_snapshot = _timeline_service.resolve_moment(session, source_timeline, at=anchor_commit)["snapshot"]
 
     # Resolve the chat's world up front (source timeline when forking → explicit →
     # primary character's → shared bucket) so every attachment below is gated
@@ -976,60 +971,24 @@ def create_chat(
     _anchor_clock = (
         inherited_snapshot.get("world_clock") if isinstance(inherited_snapshot.get("world_clock"), dict) else {}
     )
-    resolved_start_day = (
-        req.start_day
-        if req.start_day is not None
-        else (
-            anchor_commit.clock_day
-            if anchor_commit and anchor_commit.clock_day
-            else (source_timeline.start_day if source_timeline else None)
-        )
-    )
-    resolved_start_tick = (
-        req.start_tick
-        if req.start_tick is not None
-        else (
-            anchor_commit.clock_tick
-            if anchor_commit and anchor_commit.clock_tick is not None
-            else (
-                source_timeline.start_tick
-                if source_timeline and source_timeline.start_tick is not None
-                else (getattr(scenario, "start_tick", None) if scenario else None)
-            )
-        )
-    )
+    resolved_start_day = req.start_day if req.start_day is not None else _anchor_clock.get("day")
+    resolved_start_tick = req.start_tick
     resolved_start_phase = (
-        req.start_phase.strip()
-        if isinstance(req.start_phase, str) and req.start_phase.strip()
-        else (
-            anchor_commit.clock_phase
-            if anchor_commit and anchor_commit.clock_phase
-            else (
-                source_timeline.start_phase
-                if source_timeline and source_timeline.start_phase
-                else (getattr(scenario, "start_phase", None) if scenario else None)
-            )
-        )
+        (req.start_phase or "").strip() or _anchor_clock.get("time_of_day") or getattr(scenario, "start_phase", None)
     )
+    if resolved_start_tick is None and not req.start_phase:
+        resolved_start_tick = _anchor_clock.get("tick", getattr(scenario, "start_tick", None))
     if resolved_start_tick is None and resolved_start_phase and _world_row is not None:
         _cal_init = _timeline_service.resolve_calendar(_world_row)
         _phase_tick = _timeline_service.tick_of_phase(_cal_init, resolved_start_phase)
         if _phase_tick is not None:
             resolved_start_tick = _phase_tick
 
-    story_location = (
-        req.story_location
-        or (anchor_commit.clock_location_label if anchor_commit else None)
-        or (source_timeline.start_location_label if source_timeline else None)
-        or _anchor_clock.get("location")
-        or (getattr(character, "default_location", None) if character else None)
-    )
-    location_id = (
-        req.location_id
-        or (anchor_commit.clock_location_id if anchor_commit else None)
-        or (source_timeline.start_location_id if source_timeline else None)
-    )
-    if story_location and not location_id:
+    story_location = req.story_location or _anchor_clock.get("location")
+    if not anchor_commit and not req.location_id:
+        story_location = story_location or getattr(character, "default_location", None)
+    location_id = req.location_id or _anchor_clock.get("location_id")
+    if not anchor_commit and story_location and not location_id:
         loc_stmt = select(Location).where(func.lower(Location.name) == story_location.strip().lower())
         loc_stmt = loc_stmt.where(Location.world_id == effective_world_id)
         matched_loc = session.exec(loc_stmt).first()
@@ -1059,18 +1018,21 @@ def create_chat(
     additional_chars = _load_characters_ordered(session, None, effective_additional_ids)
 
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
-    if isinstance(req.state_snapshot, dict) and req.state_snapshot:
+    if not anchor_commit and isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
+    if anchor_commit:
+        from services.world_architect.additions import require_adopted
+
+        require_adopted(session, effective_world_id, inherited_snapshot, req.model_dump())
     from services.chat_utils import sanitize_persona_name as _sanitize_persona
 
     _raw_persona_name = req.persona_name or (persona.name if persona else None)
     _clean_persona_name = _sanitize_persona(_raw_persona_name) if _raw_persona_name else None
-    if (
+    if not anchor_commit and (
         character
         or scenario
         or req.override_greeting
         or req.state_snapshot
-        or anchor_commit
         or req.require_anchor
         or location_id
         or story_location
@@ -1089,6 +1051,13 @@ def create_chat(
             start_day=resolved_start_day,
             start_tick=resolved_start_tick,
         )
+
+    if not anchor_commit and "scene_character_ids" in initial_snapshot:
+        eligible = {c.id for c in [character, *additional_chars] if c and c.presence_kind in ("person", "entity")}
+        confirmed = initial_snapshot.get("scene_character_ids")
+        if not isinstance(confirmed, list) or any(not isinstance(cid, str) or cid not in eligible for cid in confirmed):
+            raise ValidationError("Confirm only selected scene participants.", field="scene_character_ids")
+        initial_snapshot["scene_character_ids"] = list(dict.fromkeys(confirmed))
 
     _clean_play_mode = req.play_mode if req.play_mode in ("live", "narrative") else "live"
     chat = Chat(
@@ -1175,18 +1144,19 @@ def create_chat(
             start_location_label=story_location or _seeded_clock.get("location"),
             initial_snapshot=initial_snapshot,
         )
+    _timeline_service.stamp_play(_timeline_service.timeline_for_chat(session, chat))
     session.commit()
     session.refresh(chat)
 
     # Inject the opening message: explicit override > scenario opening_message > character first_mes.
     _scen_opening = None
-    if chat.scenario_id and not req.override_greeting:
+    if chat.scenario_id and not req.override_greeting and not anchor_commit:
         from core.entities import Scenario as _ScenarioModel
 
         _scen_row = session.get(_ScenarioModel, chat.scenario_id)
         if _scen_row and (_scen_row.opening_message or "").strip():
             _scen_opening = _scen_row.opening_message.strip()
-    if chat.character_id or _scen_opening or req.override_greeting:
+    if req.override_greeting or (not anchor_commit and (chat.character_id or _scen_opening)):
         character = character_repo.get(chat.character_id) if chat.character_id else None
         raw_mes = req.override_greeting or _scen_opening or (character.first_mes if character else None)
         if raw_mes:
@@ -1197,9 +1167,22 @@ def create_chat(
                 persona_description=chat.persona_description or "",
                 original=(character.description if character else "") or "",
             )
+            from services.world_knowledge import scene_audience
+
+            speaker = (
+                character
+                if character and getattr(character, "presence_kind", None) in (None, "person", "entity")
+                else None
+            )
+            audience = scene_audience(chat.state_snapshot or {})
+            if speaker and "scene_character_ids" not in (chat.state_snapshot or {}):
+                audience.append("character:" + speaker.id)
             opening = Message(
                 chat_id=chat.id,
-                role=MessageRole.CHAR if character else MessageRole.SYSTEM,
+                role=MessageRole.CHAR if speaker else MessageRole.SYSTEM,
+                kind=MessageKind.CHAR if speaker else MessageKind.NARRATOR,
+                character_id=speaker.id if speaker else None,
+                message_metadata={"audience": audience, "opening": True},
                 content=first_mes,
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),
@@ -1213,7 +1196,9 @@ def create_chat(
 
 @router.get("/{chat_id}", response_model=Chat)
 def get_chat(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
-    return get_or_404(chat_repo.get(chat_id), "Chat", chat_id)
+    from services.owner_moments import resolved_owner
+
+    return resolved_owner(session, get_or_404(chat_repo.get(chat_id), "Chat", chat_id))
 
 
 @router.delete("/{chat_id}")
@@ -1239,6 +1224,7 @@ def list_messages(
     offset: int = Query(0, ge=0),
     q: str | None = Query(None, max_length=MAX_SEARCH_LENGTH),
     tail: bool = False,
+    view: Literal["play", "director"] = "director",
 ):
     chat = chat_repo.get(chat_id)
     if not chat:
@@ -1247,34 +1233,49 @@ def list_messages(
         raise ValidationError("limit must be between 1 and 1000")
     if offset < 0:
         raise ValidationError("offset must be non-negative")
-    query = select(Message).where(Message.chat_id == chat_id)
-    if branch_id:
-        query = query.where(Message.branch_id == branch_id)
-    else:
-        # No `branch_id` param means "the thread the user is looking at". The
-        # frontend's `activeBranch` is null exactly when that is the original
-        # thread (`useMessages` omits the param), EXCEPT on a forked chat,
-        # whose copied prefix lives on `chat.active_branch_id` — resolve
-        # through the one resolver so route, repository and paid-path reads
-        # all agree on which thread "default" means.
-        #
-        # The original-thread fallback used to be unconditional, so the main
-        # timeline returned EVERY branch's copies as well. Branch copies carry
-        # the same `chat_id` and the same `created_at` as their originals
-        # (branches.py), so they interleaved into the conversation among equal
-        # timestamps, and the same unfiltered read fed the LLM from
-        # `add_message` and `_swipe_prep_sync` — the model received the same
-        # conversation duplicated and interleaved. `regenerate`/`rollback`
-        # were already branch-scoped, which is what made the inconsistency
-        # visible.
-        query = query.where(thread_scope(resolve_effective_branch(session, chat_id, None)))
-    if q:
-        query = query.where(Message.content.ilike(like_contains(q), escape=LIKE_ESCAPE_CHAR))
-    if tail:
-        rows = list(session.exec(query.order_by(Message.created_at.desc()).offset(offset).limit(limit)).all())
-        rows.reverse()
+    rows = history_at_head(
+        session,
+        chat,
+        branch_id=branch_id,
+        viewer="director" if view == "director" else "persona",
+        limit=limit,
+        offset=offset,
+        tail=tail,
+        q=q,
+    )
+    if view == "director":
         return rows
-    return session.exec(query.order_by(Message.created_at).offset(offset).limit(limit)).all()
+    # Even a public reply can carry a private speaker prompt, tool traces and old revisions.
+    allowed = {
+        "entry_mode",
+        "prose_pov",
+        "visibility",
+        "opening",
+        "source",
+        "formatted_clock",
+        "authored_by",
+        "minutes_elapsed",
+        "elapsed_ticks",
+        "source_job_id",
+        "continuation_of_job_id",
+        "timeline_time_jump",
+        "fate_roll",
+        "chapter_title",
+        "chapter_subtitle",
+        "auto_phase_crossing",
+        "crossed_phase",
+    }
+    return [
+        row.model_copy(
+            update={
+                "message_metadata": {
+                    key: value for key, value in (row.message_metadata or {}).items() if key in allowed
+                },
+                "tool_calls": None,
+            }
+        )
+        for row in rows
+    ]
 
 
 @router.get("/{chat_id}/system-prompt")
@@ -1518,6 +1519,11 @@ def update_chat(
                     _to_gate.append((_book, "Lorebook"))
         for _entity, _kind in _to_gate:
             assert_world_compatible(session, _entity, _effective_world_id, kind=_kind)
+        if _to_gate and not _world_changing and chat.timeline_id:
+            from services.world_architect.additions import require_adopted
+            from services.owner_moments import resolved_owner
+
+            require_adopted(session, chat.world_id, resolved_owner(session, chat).state_snapshot, update_fields)
     # Author's-note depth sanity: 0 pins the note to the very end
     if "authors_note_depth" in update_fields and update_fields["authors_note_depth"] is not None:
         if update_fields["authors_note_depth"] < 0 or update_fields["authors_note_depth"] > 100:
@@ -1562,6 +1568,9 @@ def update_chat(
             _snapshot = snapshot_copy(chat.state_snapshot)
         _snapshot["director_mode"] = update_fields["director_mode"]
         update_fields["state_snapshot"] = _snapshot
+    from services.owner_moments import stage_editor_change
+
+    lived_updates = {key: val for key, val in update_fields.items() if key in data.model_fields_set}
     changed_state = {}
     if "story_time" in update_fields and update_fields["story_time"] != chat.story_time:
         changed_state["time"] = update_fields["story_time"]
@@ -1586,11 +1595,13 @@ def update_chat(
             link_to_world(session, _tl, requested_world_id)
     chat.updated_at = datetime.now(timezone.utc)
     session.add(chat)
+    stage_editor_change(session, chat, lived_updates)
+    if changed_state:
+        if changed_state.get("location_id") and chat.story_location:
+            changed_state["location"] = chat.story_location
+        insert_world_state_marker(session, chat_id, changed_state, branch_id=chat.active_branch_id, commit=False)
     session.commit()
     session.refresh(chat)
-    if changed_state:
-        insert_world_state_marker(session, chat_id, changed_state)
-
     return chat
 
 
@@ -1705,9 +1716,47 @@ def _add_message_prep_sync(
     ):
         raise ValidationError("Message content must not be blank", field="content")
 
+    from services import timeline_service as ts
+    from services.play_guard import claim_player, play_origin
+    from services.scene_rules import activate_scene
+    from services.world_architect.additions import catalog_at, revision_of
+    from services.world_knowledge import scene_audience
+
+    tl = ts.timeline_for_chat(session, chat)
+    audience = ["persona"]
+    if tl is not None:
+        moment = ts.resolve_moment(session, tl)
+        raw = moment["snapshot"]
+        catalog = catalog_at(session, tl.world_id, revision_of(raw), kinds=("character", "location", "lorebook"))
+        scene = activate_scene(raw, catalog)
+        for book_id in request.lorebook_ids or []:
+            if (
+                book_id not in catalog["lorebooks"]
+                and getattr(session.get(Lorebook, book_id), "world_id", None) == tl.world_id
+            ):
+                raise ValidationError("This book is not available in this life.", field="lorebook_ids")
+        if request.target_character_id:
+            target = catalog["characters"].get(request.target_character_id)
+            if not target:
+                raise NotFoundError("Character", request.target_character_id)
+            if target.id not in scene["scene_character_ids"] and not (
+                target.presence_kind == "interface" and target.binding_scope == "user"
+            ):
+                raise ValidationError("That person is not in the scene.", field="target_character_id")
+        audience = scene_audience(scene)
+        tl = claim_player(session, tl, moment, play_version=request.play_version)
+        if tl.chat_id != chat_id:
+            chat = session.get(Chat, tl.chat_id)
+            chat_id, effective_branch = chat.id, chat.active_branch_id
+        if request.role == MessageRole.USER:
+            ts.stamp_play(tl)
+    elif chat.character_id:
+        audience.append(f"character:{chat.character_id}")
+    origin = play_origin(tl, effective_branch)
+
     # Optional structured Fate / D20 skill check: server-recorded metadata +
     # automatic consequence_thread seeding & tension bump on failures.
-    msg_meta: dict = {}
+    msg_meta: dict = {"audience": audience}
     eff_content = request.content
     if request.role == MessageRole.USER and isinstance(request.fate_roll, dict):
         import secrets as _secrets
@@ -1741,61 +1790,16 @@ def _add_message_prep_sync(
             eff_content = f"{_roll_tag}\n{eff_content}".strip() if eff_content.strip() else _roll_tag
 
         if _outcome in ("Failure", "Critical Failure!"):
-            from services.timeline_state import extract_whereabouts_map, merge_state_deltas
+            from services.timeline_state import merge_state_deltas
             from services.updater_service import snapshot_copy
 
-            _snap = snapshot_copy(chat.state_snapshot)
+            _snap = snapshot_copy(moment["snapshot"] if tl else chat.state_snapshot)
             _cur_tension = float(_snap.get("scene_tension") or 2.0)
             _bump = 1.2 if _outcome == "Critical Failure!" else 0.6
             _snap["scene_tension"] = round(min(5.0, _cur_tension + _bump), 1)
-            _wc = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
-            _loc_label = chat.story_location or _wc.get("location") or "current scene"
-            _present_chars = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
-            _wb_map = extract_whereabouts_map(_snap)
-            _present_ids_at_loc: set[str] | None = None
-            if chat.world_id and chat.location_id:
-                try:
-                    from services.living_world_service import resolve_world_presence as _rwp
-
-                    _pres = _rwp(
-                        session,
-                        chat.world_id,
-                        tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
-                        phase=_wc.get("time_of_day") if isinstance(_wc.get("time_of_day"), str) else None,
-                        state_snapshot=_snap,
-                    )
-                    _here = (_pres.get("by_location") or {}).get(chat.location_id) or []
-                    if _here:
-                        _present_ids_at_loc = {c.get("character_id") for c in _here if c.get("character_id")}
-                except Exception:
-                    _present_ids_at_loc = None
-            _cur_loc_low = _loc_label.strip().lower()
-            _msg_low = (eff_content or "").lower()
-            _wits: list[str] = []
-            for _c in _present_chars:
-                if not _c.name:
-                    continue
-                if str(getattr(_c, "presence_kind", "") or "").strip().lower() in (
-                    "entity",
-                    "interface",
-                    "object",
-                    "place",
-                    "setting",
-                ):
-                    continue
-                _is_primary = bool(chat.character_id and _c.id == chat.character_id)
-                if not _is_primary:
-                    _wb_entry = _wb_map.get(_c.name.strip().lower())
-                    if isinstance(_wb_entry, dict) and _wb_entry.get("location"):
-                        _wb_loc_low = str(_wb_entry["location"]).strip().lower()
-                        if _cur_loc_low and _wb_loc_low and _wb_loc_low not in _cur_loc_low and _cur_loc_low not in _wb_loc_low:
-                            continue
-                    elif _present_ids_at_loc is not None and _c.id not in _present_ids_at_loc:
-                        _first = _c.name.strip().split()[0].lower()
-                        if not (_first and len(_first) >= 3 and _first in _msg_low):
-                            continue
-                _wits.append(_c.name)
-            _wits = _wits[:6]
+            _wc = _snap.get("world_clock") or {}
+            _loc_label = _wc.get("location") or "current scene"
+            _wits = audience
             _severity = "Critically failed" if _outcome == "Critical Failure!" else "Failed"
             _snap = merge_state_deltas(
                 _snap,
@@ -1807,6 +1811,7 @@ def _add_message_prep_sync(
                             "scope": "local",
                             "location": _loc_label,
                             "witnesses": _wits,
+                            "audience": audience,
                             "status": "escalating" if _outcome == "Critical Failure!" else "active",
                         }
                     ]
@@ -1830,41 +1835,50 @@ def _add_message_prep_sync(
     )
 
     session.add(message)
+    if tl and msg_meta.get("fate_roll", {}).get("outcome") in ("Failure", "Critical Failure!"):
+        from services.turn_store import stage_moment
+        from services.scene_rules import diff, emit
+
+        session.flush()
+        events = []
+        thread = _snap["consequence_threads"][-1]
+        thread["cause_event_id"] = emit(
+            events,
+            _snap,
+            "action",
+            thread["summary"],
+            actor="persona",
+            audience=audience,
+            changes=[diff("consequence_threads", thread["id"], None, thread.copy())],
+        )
+        stage_moment(session, tl, _snap, events, kind="player_action", summary=_roll_tag, message=message)
+        origin = play_origin(tl, effective_branch)
     session.commit()
     session.refresh(message)
 
     past_messages: list[Message] = []
     ctx_overrides: dict | None = None
     if message.role == MessageRole.USER and not request.no_reply:
-        # The most recent MAX_CONTEXT_MESSAGES, fetched newest-first so the
-        # database does the limiting. This was `list_by_chat(chat_id)` with no
-        # limit — the whole transcript materialised and ORM-instantiated on every
-        # send, then handed to `prune_context`, which keeps at most
-        # MAX_CONTEXT_MESSAGES of it anyway.
-        #
-        # `branch_id=message.branch_id` — the thread this message was posted
-        # into, not "every message sharing its chat_id". Branch copies carry the
-        # originals' `created_at`, so an unfiltered read hands the model the same
-        # conversation duplicated and interleaved. The read route was fixed for
-        # this; this is the other read of the same data, on the paid path.
         context_budget = _resolve_context_tokens(chat, session)
-        past_messages = message_repo.list_by_chat(
-            chat_id,
+        speaker = request.target_character_id or chat.character_id
+        viewer = f"character:{speaker}" if f"character:{speaker}" in audience and not request.narrate else "persona"
+        past_messages = history_at_head(
+            session,
+            chat,
             limit=history_row_limit(context_budget),
-            newest_first=True,
+            viewer=viewer,
             branch_id=message.branch_id,
+            at=message,
         )
-        from services.chat_utils import filter_messages_for_timeline_head
-
-        past_messages = filter_messages_for_timeline_head(past_messages)
 
         characters = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
 
         ctx_overrides = {
+            "_play_origin": origin,
             "characters": characters,
             "lorebook_ids": request.lorebook_ids,
             "max_context_tokens": context_budget,
-            "active_character_id": request.target_character_id,
+            **({"active_character_id": request.target_character_id} if request.target_character_id else {}),
         }
     return message, message.id, chat, past_messages, ctx_overrides
 
@@ -2001,40 +2015,16 @@ async def _send_message(
     chat_id: str,
     request: SendMessageRequest,
 ) -> dict:
-    # Send-after-rewind auto-fork: if this chat's timeline was rewound (HEAD
-    # behind the tip), continuing here would overwrite the abandoned future.
-    # Fork first at HEAD — the new message lands in the fork, the old future
-    # survives untouched. Runs before the message persists (sync session work
-    # in a thread, like the prep below).
-    def _maybe_autofork_sync() -> str | None:
-        from services import timeline_service as _ts
-
-        _chat = chat_repo.get(chat_id)
-        if _chat is None:
-            return None
-        _tl = _ts.timeline_for_chat(session, _chat)
-        if _tl is None:
-            return None
-        _head = _ts.head_commit(session, _tl)
-        _tip = _ts.tip_commit(session, _tl)
-        if _head is None or _tip is None or _head.id == _tip.id:
-            return None
-        from api.routes.world_vault.branches import fork_chat_at
-
-        _result = fork_chat_at(session, _chat, anchor_commit=_head, branch_name="After rewind")
-        session.commit()
-        return _result["chat"].id
-
-    forked_chat_id: str | None = await asyncio.to_thread(_maybe_autofork_sync)
-    if forked_chat_id:
-        chat_id = forked_chat_id
     # Persisting the message and assembling its context are synchronous session
     # work; the reply job below is awaited, so the route stays `async def` and
     # the reads run in a worker thread.
     message, message_id, chat, past_messages, ctx_overrides = await asyncio.to_thread(
         _add_message_prep_sync, session, chat_repo, message_repo, chat_id, request
     )
+    forked_chat_id = chat.id if chat.id != chat_id else None
+    chat_id = chat.id
 
+    origin = ctx_overrides.pop("_play_origin", None) if ctx_overrides else None
     job_id = None
 
     if message.role == MessageRole.USER and not request.no_reply:
@@ -2050,6 +2040,7 @@ async def _send_message(
                             "session": session,
                             "chat": chat,
                             "chat_id": chat_id,
+                            "play_origin": origin,
                             "ctx_overrides": ctx_overrides,
                             "past_messages": past_messages or [],
                             "request": request,
@@ -2074,9 +2065,23 @@ async def _send_message(
             except Exception as dir_exc:
                 logger.warning("send_message_director_eval_skipped", chat_id=chat_id, error=str(dir_exc))
 
+        require_origin(session, origin)
         if request.directive and request.directive.strip():
             ctx_overrides["user_directive"] = request.directive.strip()
 
+        # Resolve the voice and the knowledge boundary from the same occurrence.
+        # A card on the roster is not necessarily present (a bound device is a
+        # narrator interface, not an observer).
+        speaker_id = ctx_overrides.get("active_character_id") or chat.character_id
+        audience = (message.message_metadata or {}).get("audience") or []
+        if origin and f"character:{speaker_id}" not in audience:
+            speaker_id = None
+            ctx_overrides["active_character_id"] = None
+            ctx_overrides["viewer"] = "persona"
+        elif speaker_id:
+            ctx_overrides["characters"] = sorted(
+                ctx_overrides.get("characters") or [], key=lambda c: c.id != speaker_id
+            )
         # Resolve the agent and Laya's chosen variant BEFORE the context is
         # assembled: the character variant is an overlay on the character
         # card, so it has to be part of the context build rather than
@@ -2110,6 +2115,19 @@ async def _send_message(
         if actor["is_character"] and actor_prompt:
             ctx_overrides["agent_variant_prompt"] = actor_prompt
 
+        if request.narrate or chosen_agent_slug == "narrator":
+            ctx_overrides["active_character_id"] = None
+            ctx_overrides["viewer"] = "persona"
+            speaker_id = None
+            past_messages = await asyncio.to_thread(
+                history_at_head,
+                session,
+                chat,
+                branch_id=message.branch_id,
+                viewer="persona",
+                limit=MAX_CONTEXT_MESSAGES,
+                at=message,
+            )
         context_trace: dict[str, Any] = {}
         try:
             system_prompt, context, _sections = await asyncio.to_thread(
@@ -2162,10 +2180,9 @@ async def _send_message(
                     messages=[
                         {"role": "system", "content": narrator_prompt},
                         *context,
-                        {"role": "user", "content": f"[Narration request] {message.content}"},
                     ],
                     chat_id=chat_id,
-                    character_id=request.target_character_id or chat.character_id,
+                    character_id=speaker_id,
                     # The character card is the first system message in `messages`.
                     model=_model_for_kind("narrator", None, session, chat=chat),
                     session=session,
@@ -2197,7 +2214,7 @@ async def _send_message(
                             *context,
                         ],
                         chat_id=chat_id,
-                        character_id=request.target_character_id or chat.character_id,
+                        character_id=speaker_id,
                         # The character card is the first system message in `messages`.
                         model=_model_for_kind(
                             custom_agent.model_target,
@@ -2220,7 +2237,7 @@ async def _send_message(
                     workflow, metadata = build_chat_llm_workflow(
                         messages=context,
                         chat_id=chat_id,
-                        character_id=request.target_character_id or chat.character_id,
+                        character_id=speaker_id,
                         # The character card is the first system message in `messages`.
                         model=_model_for_kind("chat_reply", None, session, chat=chat),
                         samplers=sampler_overrides(chat),
@@ -2239,7 +2256,7 @@ async def _send_message(
                 workflow, metadata = build_chat_llm_workflow(
                     messages=context,
                     chat_id=chat_id,
-                    character_id=request.target_character_id or chat.character_id,
+                    character_id=speaker_id,
                     # The character card is the first system message in `messages`.
                     model=_model_for_kind("chat_reply", None, session, chat=chat),
                     samplers={
@@ -2257,6 +2274,9 @@ async def _send_message(
                     metadata["agent_variant_slug"] = selected_variant
                     metadata["selected_variant"] = selected_variant
 
+            metadata["play_origin"] = origin
+            metadata["audience"] = (message.message_metadata or {}).get("audience", [])
+            metadata["user_message_id"] = message_id
             metadata["autonomous_turn_count"] = 1
             _chat_max_auto = getattr(chat, "max_autonomous_turns", None)
             metadata["max_autonomous_turns"] = int(_chat_max_auto) if _chat_max_auto is not None else 0
@@ -2285,6 +2305,7 @@ async def _send_message(
                 # in the original thread, so the fork is still not continuable.
                 metadata["branch_id"] = message.branch_id
 
+            require_origin(session, origin)
             job = await submit_llm_job(
                 session,
                 workflow,
@@ -2328,11 +2349,12 @@ async def _send_message(
 
     return {
         "user_message_id": message_id,
+        "play_version": origin["play_version"] if origin else None,
         "job_id": job_id,
         "director_decision": director_decision_dict
         if (message.role == MessageRole.USER and not request.no_reply)
         else None,
-        **({"chat_id": forked_chat_id} if forked_chat_id else {}),
+        **({"chat_id": forked_chat_id, "timeline_id": chat.timeline_id} if forked_chat_id else {}),
         "context_trace": context_trace if (message.role == MessageRole.USER and not request.no_reply) else None,
     }
 
@@ -2635,6 +2657,7 @@ async def generate_swipe(
     if req and req.directive and req.directive.strip():
         ctx_overrides["user_directive"] = req.directive.strip()
 
+    origin = capture_origin(session, chat)
     context_trace: dict[str, Any] = {}
     system_prompt, context, _sections = await asyncio.to_thread(
         build_context,
@@ -2710,6 +2733,8 @@ async def generate_swipe(
     if context_trace:
         metadata["context_trace"] = context_trace
 
+    metadata.update(play_origin=origin, elapsed_ticks=0)
+    require_origin(session, origin)
     job = await submit_llm_job(session, workflow, metadata)
     await asyncio.to_thread(session.commit)
 
@@ -2848,6 +2873,10 @@ def edit_message(
             "alternates": alternates,
             "active_index": idx,
         }
+    if message.kind == MessageKind.PROSE:
+        from api.routes.world_vault.chronicle import _check_prose_revision
+
+        _check_prose_revision(message, data.content)
     message.content = data.content
     message.updated_at = datetime.now(timezone.utc)
     session.add(message)
@@ -3036,6 +3065,7 @@ async def regenerate_reply(
     if req.directive and req.directive.strip():
         ctx_overrides["user_directive"] = req.directive.strip()
 
+    origin = capture_origin(session, chat)
     context_trace: dict[str, Any] = {}
     system_prompt, context, _sections = await asyncio.to_thread(
         build_context,
@@ -3088,6 +3118,14 @@ async def regenerate_reply(
         metadata["context_trace"] = context_trace
 
     try:
+        require_origin(session, origin)
+        if origin:
+            from services.play_guard import claim_output
+            from services.timeline_service import timeline_for_chat
+
+            tl = timeline_for_chat(session, chat)
+            claim_output(session, tl, origin)
+            origin = capture_origin(session, chat)
         deleted = await asyncio.to_thread(
             _regenerate_delete_tail_sync,
             session,
@@ -3099,6 +3137,8 @@ async def regenerate_reply(
         # answering the now-deleted tail must stop before we append a replacement.
         await _cancel_inflight_chat_jobs(session, chat_id, reason="chat regenerate")
         await asyncio.to_thread(session.commit)
+        metadata.update(play_origin=origin, elapsed_ticks=0)
+        require_origin(session, origin)
         job = await submit_llm_job(session, workflow, metadata)
     except ComfyError:
         await asyncio.to_thread(session.rollback)
@@ -3121,9 +3161,7 @@ def _regenerate_delete_tail_sync(
     from sqlalchemy import tuple_, update as _sql_update
 
     branch_clause = (
-        Message.branch_id == anchor_branch_id
-        if anchor_branch_id is not None
-        else Message.branch_id.is_(None)
+        Message.branch_id == anchor_branch_id if anchor_branch_id is not None else Message.branch_id.is_(None)
     )
     _del_ids = select(Message.id).where(
         Message.chat_id == chat_id,
@@ -3377,20 +3415,15 @@ def _impersonate_prep_sync(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    past_messages = list(
-        session.exec(
-            select(Message)
-            .where(Message.chat_id == chat_id)
-            .order_by(Message.created_at.desc())
-            .limit(MAX_CONTEXT_MESSAGES)
-        ).all()
+    past_messages = history_at_head(
+        session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=MAX_CONTEXT_MESSAGES
     )
-    past_messages.reverse()
 
     character = character_repo.get(chat.character_id) if chat.character_id else None
 
     ctx_overrides = {
         "character": None,
+        "viewer": "persona",
         "include_roleplay_default": False,
     }
     return (
@@ -3550,15 +3583,9 @@ def _suggest_prep_sync(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    past_messages = list(
-        session.exec(
-            select(Message)
-            .where(Message.chat_id == chat_id)
-            .order_by(Message.created_at.desc())
-            .limit(MAX_CONTEXT_MESSAGES)
-        ).all()
+    past_messages = history_at_head(
+        session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=MAX_CONTEXT_MESSAGES
     )
-    past_messages.reverse()
 
     character = None
     if chat.character_id:
@@ -3566,6 +3593,7 @@ def _suggest_prep_sync(
 
     ctx_overrides = {
         "character": None,
+        "viewer": "persona",
         "include_roleplay_default": False,
     }
     return (
@@ -3622,7 +3650,7 @@ def _scene_job_prep_sync(
     # Only the last 10 turns are used, so ask the database for the last 10 rather
     # than loading the whole transcript and slicing it. This was an unbounded
     # `list_by_chat(chat_id)` on a long roleplay.
-    past_messages = message_repo.list_by_chat(chat_id, newest_first=True)
+    past_messages = history_at_head(session, chat, viewer="persona", branch_id=chat.active_branch_id, limit=10)
     if not past_messages:
         raise ValidationError("No messages in chat to base scene on")
 
@@ -3914,7 +3942,9 @@ def export_chat_to_story(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    messages = session.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)).all()
+    messages = history_at_head(
+        session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=CHAT_HISTORY_HARD_CAP, tail=False
+    )
 
     character = character_repo.get(chat.character_id) if chat.character_id else None
     char_name = character.name if character else "Character"
@@ -4026,49 +4056,9 @@ def export_chat_to_story(
     session.commit()
     session.refresh(story)
 
-    # Timeline (mandatory) with lineage: the story forks from the chat's
-    # timeline head — the export is a retelling of the same lived trajectory.
-    from services import timeline_service as _ts
+    from services.owner_moments import stage_conversion
 
-    _chat_tl = _ts.timeline_for_chat(session, chat)
-    _head = _ts.head_commit(session, _chat_tl) if _chat_tl else None
-    if _chat_tl is not None and _head is not None:
-        _ts.fork_timeline(
-            session,
-            _chat_tl,
-            at_commit=_head,
-            new_name=story.title,
-            story_id=story.id,
-            start_location_id=chat.location_id,
-        )
-    else:
-        _ts.create_timeline(
-            session,
-            world_id=chat.world_id,
-            kind="story",
-            story_id=story.id,
-            name=story.title,
-            start_location_id=chat.location_id,
-        )
-    try:
-        _story_tl = _ts.timeline_for_story(session, story)
-        _genesis = _ts.head_commit(session, _story_tl) if _story_tl else None
-        _chat_snap, _chat_src = _ts.snapshot_at(session, _head) if _head else (None, None)
-        _lived: dict | None = None
-        if isinstance(_chat_snap, dict) and isinstance(_chat_snap.get("state_snapshot"), dict):
-            _lived = copy.deepcopy(_chat_snap["state_snapshot"])
-        elif isinstance(getattr(chat, "state_snapshot", None), dict):
-            _lived = copy.deepcopy(chat.state_snapshot)
-        if _genesis is not None and _lived is not None:
-            _genesis.snapshot_after = {
-                "memory": story.memory,
-                "chapter_id": chapter.id,
-                "beat_id": None,
-                "state_snapshot": _lived,
-            }
-            session.add(_genesis)
-    except Exception as _stamp_exc:
-        logger.warning("story_genesis_snapshot_stamp_failed", story_id=story.id, error=str(_stamp_exc))
+    stage_conversion(session, chat, story, chapter_id=chapter.id)
     session.commit()
     session.refresh(story)
 
@@ -4108,24 +4098,44 @@ class PatchStateSnapshotRequest(BaseModel):
     story_time: str | None = None
 
 
-def _director_prep_sync(
-    chat_repo: ChatRepository,
-    character_repo: CharacterRepository,
-    message_repo: MessageRepository,
-    chat_id: str,
-) -> tuple[Chat, Character | None, list]:
-    """Load the chat, its character and its recent messages.
+def _director_prep_sync(session: Session, chat_repo: ChatRepository, chat_id: str):
+    """Freeze the same scene and input window seen by the manual Director."""
+    from services.owner_moments import resolved_owner
+    from services.play_guard import capture_origin
+    from services.world_architect.additions import scene_catalog
+    from services.world_knowledge import visible_snapshot
 
-    Synchronous on purpose: the route awaits the Director below, so it cannot
-    become a plain `def` route and these three reads would otherwise run on
-    the event loop.
-    """
-    chat = chat_repo.get(chat_id)
-    if not chat:
+    row = chat_repo.get(chat_id)
+    if not row:
         raise NotFoundError("Chat", chat_id)
-    character = character_repo.get(chat.character_id) if chat.character_id else None
-    recent = message_repo.list_by_chat(chat_id, limit=8, newest_first=True)
-    return chat, character, recent
+    chat = resolved_owner(session, row)
+    origin = capture_origin(session, chat)
+    catalog = scene_catalog(session, chat.world_id, chat.state_snapshot or {}) if chat.world_id else {"characters": {}}
+    character = catalog["characters"].get(chat.character_id)
+    recent = history_at_head(session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=8)
+    last = recent[-1] if recent else None
+    speaker = "user"
+    if last and last.kind == MessageKind.NARRATOR:
+        speaker = "narrator"
+    elif last and last.role == MessageRole.CHAR:
+        speaker = "character"
+    evidence = {
+        "character_name": character.name if character else "Character",
+        "user_name": chat.persona_name or "User",
+        "story_location": chat.story_location,
+        "story_time": chat.story_time,
+        "state_snapshot": visible_snapshot(chat.state_snapshot or {}, viewer="persona", catalog=catalog),
+        "recent_messages": [{"role": m.role.value, "content": m.content or ""} for m in recent],
+        "last_speaker": speaker,
+        "has_secondary_character": bool(
+            set(chat.additional_character_ids or []) & set((chat.state_snapshot or {}).get("scene_character_ids") or [])
+        ),
+        "allow_image_generation": bool(chat.allow_image_generation),
+        "allow_narration": bool(chat.allow_narration),
+    }
+    actor_id = chat.character_id
+    session.rollback()
+    return evidence, origin, actor_id
 
 
 @router.post("/{chat_id}/director/evaluate")
@@ -4134,8 +4144,6 @@ async def evaluate_chat_director(
     request: TriggerDirectorRequest | None = None,
     session: Session = Depends(get_session),
     chat_repo: ChatRepository = Depends(get_chat_repo),
-    character_repo: CharacterRepository = Depends(get_character_repo),
-    message_repo: MessageRepository = Depends(get_message_repo),
     job_service: Any = Depends(get_job_service),
 ):
     """Evaluate the 13-question System 1 Director on this chat and optionally enqueue the Statekeeper."""
@@ -4145,50 +4153,28 @@ async def evaluate_chat_director(
         record_director_decision,
     )
 
+    from services.play_guard import require_origin
+
     req = request or TriggerDirectorRequest()
-    # The reads are off the loop: this route awaits the Director, so it is an
-    # `async def`, and the three queries it used to run inline blocked every
-    # other request in the process for their duration.
-    chat, character, recent = await asyncio.to_thread(
-        _director_prep_sync, chat_repo, character_repo, message_repo, chat_id
-    )
+    evidence, origin, actor_id = await asyncio.to_thread(_director_prep_sync, session, chat_repo, chat_id)
+    decision = await DecisionService(session).evaluate_scene(**evidence)
 
-    char_name = character.name if character else "Character"
-    recent_transcript = [
-        {
-            "role": m.role.value if hasattr(m.role, "value") else str(m.role),
-            "content": m.content or "",
-        }
-        for m in recent
-    ]
-    last_speaker = "user"
-    if recent:
-        last_msg = recent[-1]
-        if last_msg.kind == MessageKind.NARRATOR:
-            last_speaker = "narrator"
-        elif last_msg.role == MessageRole.CHAR:
-            last_speaker = "character"
+    def record_if_current():
+        if origin:
+            # Serialize the telemetry write with player turns without advancing play_version.
+            session.get(Timeline, origin["timeline_id"], with_for_update=True, populate_existing=True)
+            require_origin(session, origin)
+        return record_director_decision(session, chat_id, decision)
 
-    decision = await DecisionService(session).evaluate_scene(
-        character_name=char_name,
-        user_name=chat.persona_name or "User",
-        story_location=chat.story_location,
-        story_time=chat.story_time,
-        state_snapshot=chat.state_snapshot or {},
-        recent_messages=recent_transcript,
-        last_speaker=last_speaker,
-        has_secondary_character=bool(chat.additional_character_ids),
-        allow_image_generation=bool(chat.allow_image_generation),
-        allow_narration=bool(chat.allow_narration),
-    )
-    updated_snapshot = await asyncio.to_thread(record_director_decision, session, chat_id, decision)
-
+    updated_snapshot = await asyncio.to_thread(record_if_current)
     updater_job_id = None
     if req.run_updater or req.force_updater:
         updater_job_id = await enqueue_state_updater_if_needed(
             session,
             chat_id=chat_id,
-            character_id=chat.character_id,
+            character_id=actor_id,
+            play_origin=origin,
+            commit_id=origin["head_commit_id"] if origin else None,
             decision=decision,
             job_service=job_service,
             force=req.force_updater,
@@ -4244,9 +4230,13 @@ def patch_chat_state_snapshot(
         chat.director_mode = _mode
     snapshot["statekeeper_updated_at"] = datetime.now(timezone.utc).isoformat()
 
+    from services.owner_moments import stage_editor_change
+
     chat.state_snapshot = snapshot
     chat.updated_at = datetime.now(timezone.utc)
     session.add(chat)
+    fields = request.model_dump(exclude_unset=True)
+    stage_editor_change(session, chat, {**fields, "state_snapshot": {**(nested or {}), **updates}})
     session.commit()
     session.refresh(chat)
     return {
@@ -4297,6 +4287,7 @@ def get_chat_director_traces(
 
 
 class NarrativeBeatRequest(BaseModel):
+    play_version: int | None = Field(default=None, ge=0)
     prompt: str = ""
     minutes_advance: int = Field(default=0, ge=0, le=10080)
     target_phase: str | None = None
@@ -4321,23 +4312,34 @@ async def create_narrative_beat(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    pulse_result: dict | None = None
-    if req.minutes_advance > 0 or (req.target_phase and req.target_phase.strip()) or req.run_pulse:
-        from services import timeline_service as _ts
-        from services.living_world_service import run_world_pulse
+    from services import timeline_service as _ts
+    from services.world_knowledge import scene_audience
+    from services.play_guard import claim_player
 
-        tl = _ts.timeline_for_chat(session, chat)
-        if tl is not None:
+    tl = _ts.timeline_for_chat(session, chat)
+    pulse_result = None
+    if tl is not None:
+        if req.minutes_advance > 0 or (req.target_phase and req.target_phase.strip()) or req.run_pulse:
+            from services.living_world_service import run_world_pulse
+
             pulse_result = await run_world_pulse(
                 session,
                 tl,
-                minutes_elapsed=req.minutes_advance if req.minutes_advance > 0 else (30 if req.run_pulse else 0),
+                minutes_elapsed=req.minutes_advance or (30 if req.run_pulse else 0),
                 target_phase=req.target_phase,
-                reason=(_trim_word_boundary(req.prompt, 100) or "Narrative timeskip"),
-                use_llm=True,
+                reason="Narrative timeskip",
+                play_version=req.play_version,
             )
-            session.refresh(chat)
-
+            chat_id = pulse_result["chat_id"]
+            chat = session.get(Chat, chat_id)
+        else:
+            tl = claim_player(session, tl, _ts.resolve_moment(session, tl), play_version=req.play_version)
+            chat_id = tl.chat_id
+            chat = session.get(Chat, chat_id)
+            _ts.stamp_play(tl)
+            session.commit()
+    origin = capture_origin(session, chat)
+    audience = scene_audience(chat.state_snapshot or {})
     steer_text = (req.prompt or "").strip()
     steer_msg_id: str | None = None
     if steer_text:
@@ -4347,7 +4349,7 @@ async def create_narrative_beat(
             role=MessageRole.USER,
             kind=MessageKind.NARRATOR,
             content=steer_text,
-            message_metadata={"entry_mode": "narrative_steer"},
+            message_metadata={"entry_mode": "narrative_steer", "audience": audience},
         )
         session.add(steer_msg)
         session.commit()
@@ -4363,15 +4365,9 @@ async def create_narrative_beat(
         session.refresh(chat)
 
     max_tokens = _resolve_context_tokens(chat, session=session, kind="chat_reply")
-    history = message_repo.list_by_chat(
-        chat_id,
-        limit=history_row_limit(max_tokens),
-        newest_first=True,
-        branch_id=chat.active_branch_id,
+    history = history_at_head(
+        session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=history_row_limit(max_tokens)
     )
-    from services.chat_utils import filter_messages_for_timeline_head
-
-    history = filter_messages_for_timeline_head(history)
     import config as app_config
 
     prompt_blocks = app_config.get_system_prompt_blocks() or {}
@@ -4390,7 +4386,9 @@ async def create_narrative_beat(
     _clock_tick = _wc.get("tick")
     _clock_hhmm = ""
     if isinstance(_clock_tick, int) and not isinstance(_clock_tick, bool) and _clock_tick >= 0:
-        _clock_hhmm = f"{(_clock_tick // 60) % 24:02d}:{_clock_tick % 60:02d}"
+        from services.chronicle_service import _clock_label
+
+        _clock_hhmm = _clock_label(session.get(World, chat.world_id), _clock_tick)
     _clock_anchor = " · ".join(p for p in (f"Day {_clock_day}", _clock_hhmm, _clock_phase, _clock_loc) if p)
     if _clock_anchor:
         narrative_instruction = (
@@ -4411,12 +4409,14 @@ async def create_narrative_beat(
         trace_out=context_trace,
         include_roleplay_default=False,
         user_directive=narrative_instruction,
+        viewer="persona",
+        active_character_id=None,
     )
 
     workflow, metadata = build_chat_llm_workflow(
         messages=context_messages,
         chat_id=chat_id,
-        character_id=chat.character_id,
+        character_id=None,
         model=_model_for_kind("chat_reply", None, session, chat=chat),
         samplers=sampler_overrides(chat),
         session=session,
@@ -4426,17 +4426,22 @@ async def create_narrative_beat(
             "branch_id": chat.active_branch_id,
             "entry_mode": "narrative_beat",
             "speaker_override": "narrator",
+            "play_origin": origin,
+            "audience": audience,
+            "elapsed_ticks": 0 if pulse_result else _ts.STORY_BEAT_BASELINE_TICKS,
             "skip_director_triage": True,
         },
     )
     if context_trace:
         metadata["context_trace"] = context_trace
 
+    require_origin(session, origin)
     job = await submit_llm_job(session, workflow, metadata)
     await asyncio.to_thread(session.commit)
     return {
         "job_id": job.id,
         "chat_id": chat_id,
+        "timeline_id": chat.timeline_id,
         "steer_message_id": steer_msg_id,
         "entry_mode": "narrative_beat",
         "pulse": pulse_result,
@@ -4449,47 +4454,95 @@ def get_suggested_actions(
     session: Session = Depends(get_session),
 ):
     """Return zero-LLM lens-aware action/choice chips for the chat composer."""
-    from core.entities import Location, World
     from services.chat_utils import infer_world_simulation_lenses
     from services.timeline_state import normalize_consequence_threads
+    from services.world_knowledge import visible_snapshot
+    from services.owner_moments import resolved_owner
+    from services.world_architect.additions import scene_catalog
+    from services.world_scene import _nearby
 
     chat = session.get(Chat, chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
-    world = session.get(World, chat.world_id) if chat.world_id else None
-    char = session.get(Character, chat.character_id) if chat.character_id else None
-    world_chars = (
-        list(session.exec(select(Character).where(Character.world_id == world.id)).all())
-        if world is not None
-        else ([char] if char else [])
-    )
+    chat = resolved_owner(session, chat)
+    world = session.get(World, chat.world_id)
+    catalog = scene_catalog(session, chat.world_id, chat.state_snapshot or {})
+    snap = visible_snapshot(chat.state_snapshot, viewer="persona", catalog=catalog)
+    char = catalog["characters"].get(chat.character_id)
+    if "scene_character_ids" in snap and chat.character_id not in snap["scene_character_ids"]:
+        char = None
+    world_chars = list(catalog["characters"].values())
     stored_lenses = list(getattr(world, "simulation_lenses", None) or []) if world else []
-    lenses = stored_lenses or (
-        infer_world_simulation_lenses(world, characters=world_chars) if world else []
-    )
-    snap = chat.state_snapshot if isinstance(chat.state_snapshot, dict) else {}
+    lenses = stored_lenses or (infer_world_simulation_lenses(world, characters=world_chars) if world else [])
     cur_loc = str(chat.story_location or (snap.get("world_clock") or {}).get("location") or "").strip()
-    char_name = char.name if char is not None and (getattr(char, "presence_kind", None) or "").lower() not in ("entity", "interface", "object", "place", "setting") else None
+    char_name = (
+        char.name
+        if char is not None
+        and (getattr(char, "presence_kind", None) or "").lower()
+        not in ("entity", "interface", "object", "place", "setting")
+        else None
+    )
 
     chips: list[dict[str, str]] = []
     if "interface_sandbox" in lenses:
-        chips.append({"label": "Inspect interface", "prompt": "*I inspect the active interface carefully, checking its current entries and limits.*", "lens": "interface_sandbox"})
+        chips.append(
+            {
+                "label": "Inspect interface",
+                "prompt": "*I inspect the active interface carefully, checking its current entries and limits.*",
+                "lens": "interface_sandbox",
+            }
+        )
     if "ttrpg_mechanics" in lenses:
-        chips.append({"label": "Investigate scene", "prompt": f"*I examine {cur_loc or 'my surroundings'} closely for clues, exits, or hidden details.*", "lens": "ttrpg_mechanics"})
+        chips.append(
+            {
+                "label": "Investigate scene",
+                "prompt": f"*I examine {cur_loc or 'my surroundings'} closely for clues, exits, or hidden details.*",
+                "lens": "ttrpg_mechanics",
+            }
+        )
         threads = [t for t in normalize_consequence_threads(snap) if t.get("status") != "resolved"]
         if threads:
-            chips.append({"label": "Follow lead", "prompt": f"*I look into the matter regarding: {str(threads[-1].get('summary') or '')[:90]}*", "lens": "ttrpg_mechanics"})
+            chips.append(
+                {
+                    "label": "Follow lead",
+                    "prompt": f"*I look into the matter regarding: {str(threads[-1].get('summary') or '')[:90]}*",
+                    "lens": "ttrpg_mechanics",
+                }
+            )
     if "dating_affinity" in lenses and char_name:
-        chips.append({"label": f"Check in on {char_name}", "prompt": f"*I pause and catch {char_name}'s eye gently.* \"How are you holding up?\"", "lens": "dating_affinity"})
-        chips.append({"label": "Share a quiet moment", "prompt": f"*I settle in beside {char_name}, letting the quiet stretch comfortably between us.*", "lens": "dating_affinity"})
+        chips.append(
+            {
+                "label": f"Check in on {char_name}",
+                "prompt": f'*I pause and catch {char_name}\'s eye gently.* "How are you holding up?"',
+                "lens": "dating_affinity",
+            }
+        )
+        chips.append(
+            {
+                "label": "Share a quiet moment",
+                "prompt": f"*I settle in beside {char_name}, letting the quiet stretch comfortably between us.*",
+                "lens": "dating_affinity",
+            }
+        )
 
     if len(chips) < 4 and cur_loc:
-        chips.append({"label": "Look around", "prompt": f"*I take a slow look around {cur_loc}, taking in the light, sounds, and who is nearby.*", "lens": "general"})
+        chips.append(
+            {
+                "label": "Look around",
+                "prompt": f"*I take a slow look around {cur_loc}, taking in the light, sounds, and who is nearby.*",
+                "lens": "general",
+            }
+        )
     if len(chips) < 4 and world is not None:
-        other_loc = session.exec(
-            select(Location).where(Location.world_id == world.id, Location.id != chat.location_id).limit(1)
-        ).first()
+        reachable = _nearby(snap, catalog) if snap.get("world_clock", {}).get("location_id") else []
+        other_loc = next((catalog["locations"][opt["id"]] for opt in reachable if opt["available"]), None)
         if other_loc is not None:
-            chips.append({"label": f"Head toward {other_loc.name}", "prompt": f"*I make my way toward {other_loc.name}.*", "lens": "travel"})
+            chips.append(
+                {
+                    "label": f"Head toward {other_loc.name}",
+                    "prompt": f"*I make my way toward {other_loc.name}.*",
+                    "lens": "travel",
+                }
+            )
 
     return {"chat_id": chat_id, "lenses": lenses, "chips": chips[:4]}

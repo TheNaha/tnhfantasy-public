@@ -30,6 +30,7 @@ from core.entities import (
 )
 from core.exceptions import NotFoundError
 from core.exceptions import ValidationError
+from services.world_architect.review import ApplyRequest, PreviewRequest, apply_review, has_card_evidence, preview_world
 from services.world_ownership import MEMBER_TABLES, detach_world, members_of
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
@@ -208,13 +209,18 @@ def list_worlds(
                 ec["total"] += 1
                 if is_interface_or_object_presence(pkind) or is_setting_presence(pkind):
                     ec["system"] += 1
-                elif (ctier or "").strip().lower() == "role" or effective_cast_tier(type("_C", (), {"cast_tier": ctier})()) == "role":
+                elif (ctier or "").strip().lower() == "role" or effective_cast_tier(
+                    type("_C", (), {"cast_tier": ctier})()
+                ) == "role":
                     ec["role"] += 1
                 else:
                     ec["main"] += 1
             if wid in char_avatars_by_world and len(char_avatars_by_world[wid]) < 4:
                 char_avatars_by_world[wid].append({"id": cid, "name": cname, "avatar_path": av, "presence_kind": pkind})
 
+    from services.timeline_service import resume_by_world
+
+    resumes = resume_by_world(session, world_ids)
     out = []
     for w in worlds:
         avatars = char_avatars_by_world.get(w.id, [])
@@ -224,6 +230,7 @@ def list_worlds(
             {
                 **w.model_dump(),
                 "counts": counts[w.id],
+                "resume": resumes.get(w.id),
                 "entity_counts": entity_counts_by_world.get(w.id, {"main": 0, "role": 0, "system": 0, "total": 0}),
                 "resolved_cover_image_path": resolved_cover,
                 "preview_avatars": avatars,
@@ -324,18 +331,12 @@ def get_world_dashboard(
     """
     world = get_or_404(world_repo.get(world_id), "World", world_id)
 
-    characters = members_of(session, world_id, Character)
     stories = members_of(session, world_id, Story)
     chats = members_of(session, world_id, Chat)
-    locations = members_of(session, world_id, Location)
-    lorebooks = members_of(session, world_id, Lorebook)
-    scenarios = members_of(session, world_id, Scenario)
     voices = members_of(session, world_id, VoiceModel)
-    from core.entities import Persona
     from services import timeline_service
     from services.timeline_state import resolve_world_overlay
-
-    personas = list(session.exec(select(Persona).where(Persona.world_id == world_id)).all())
+    from services.world_architect.additions import catalog_at, revision_of
 
     # Resolve available timelines and the active overlay view (Canon vs Live Timeline)
     world_timelines = list(
@@ -356,10 +357,25 @@ def get_world_dashboard(
     req_tl = (timeline_id or "latest").strip()
     if req_tl.lower() != "canon":
         if req_tl.lower() == "latest":
-            selected_tl = world_timelines[0] if world_timelines else None
+            resume = timeline_service.resume_by_world(session, [world_id]).get(world_id)
+            selected_tl = session.get(Timeline, resume["timeline_id"]) if resume else None
         else:
             selected_tl = next((tl for tl in world_timelines if tl.id == req_tl), None)
+            if selected_tl is None:
+                raise NotFoundError("Timeline", req_tl)
 
+    moment = timeline_service.resolve_moment(session, selected_tl) if selected_tl else None
+    catalog = catalog_at(
+        session,
+        world_id,
+        revision_of(moment["snapshot"]) if moment else None,
+        kinds=("character", "location", "persona", "lorebook", "scenario", "edge"),
+    )
+    characters = list(catalog["characters"].values())
+    locations = list(catalog["locations"].values())
+    personas = catalog["personas"].values()
+    lorebooks = catalog["lorebooks"].values()
+    scenarios = catalog["scenarios"].values()
     overlay: dict = {}
     active_view: dict = {
         "mode": "canon",
@@ -372,25 +388,8 @@ def get_world_dashboard(
     }
     if selected_tl is not None:
         head = timeline_service.head_commit(session, selected_tl)
-        lived_state: dict = {}
-        if head is not None and isinstance(head.snapshot_after, dict):
-            if isinstance(head.snapshot_after.get("state_snapshot"), dict):
-                lived_state = head.snapshot_after["state_snapshot"]
-            else:
-                lived_state = head.snapshot_after
-        elif selected_tl.chat_id:
-            tl_chat = session.get(Chat, selected_tl.chat_id)
-            if tl_chat and isinstance(tl_chat.state_snapshot, dict):
-                lived_state = tl_chat.state_snapshot
-        elif selected_tl.story_id:
-            tl_story = session.get(Story, selected_tl.story_id)
-            if tl_story and isinstance(tl_story.state_snapshot, dict):
-                lived_state = tl_story.state_snapshot
-
-        # AK-6: reuse the member lists loaded above instead of re-querying
-        # characters/locations twice more inside presence+overlay.
         overlay = resolve_world_overlay(
-            session, world_id, lived_state, characters=list(characters), locations=list(locations)
+            session, world_id, moment["snapshot"], characters=characters, locations=locations
         )
         active_view = {
             "mode": "timeline",
@@ -400,19 +399,20 @@ def get_world_dashboard(
             "story_id": selected_tl.story_id,
             "head_commit_seq": head.seq if head is not None else 0,
             "world_clock": overlay.get("world_clock"),
+            "play_version": moment["play_version"],
+            "approximate": moment["approximate"],
         }
 
     loc_ids = [l.id for l in locations]
     location_edges = []
     if loc_ids:
-        raw_edges = session.exec(
-            select(WorldEdge).where(
-                WorldEdge.source_entity_type == "location",
-                WorldEdge.target_entity_type == "location",
-                WorldEdge.relation_type == "connects_to",
-                WorldEdge.source_entity_id.in_(loc_ids),
-            )
-        ).all()
+        raw_edges = (
+            e
+            for e in catalog["edges"].values()
+            if e.source_entity_type == "location"
+            and e.target_entity_type == "location"
+            and e.relation_type == "connects_to"
+        )
         location_edges = [
             {
                 "id": e.id,
@@ -424,9 +424,8 @@ def get_world_dashboard(
                 else 30,
                 "terrain": (e.edge_metadata or {}).get("terrain") if isinstance(e.edge_metadata, dict) else None,
                 "route_desc": (e.edge_metadata or {}).get("route_desc") if isinstance(e.edge_metadata, dict) else None,
-                "bidirectional": (e.edge_metadata or {}).get("bidirectional", True)
-                if isinstance(e.edge_metadata, dict)
-                else True,
+                "bidirectional": not (e.edge_metadata or {}).get("one_way")
+                and (e.edge_metadata or {}).get("bidirectional", True),
             }
             for e in raw_edges
             if e.target_entity_id in loc_ids
@@ -435,13 +434,11 @@ def get_world_dashboard(
     char_ids = [c.id for c in characters]
     character_edges = []
     if char_ids:
-        raw_char_edges = session.exec(
-            select(WorldEdge).where(
-                WorldEdge.source_entity_type == "character",
-                WorldEdge.target_entity_type == "character",
-                WorldEdge.source_entity_id.in_(char_ids),
-            )
-        ).all()
+        raw_char_edges = (
+            e
+            for e in catalog["edges"].values()
+            if e.source_entity_type == "character" and e.target_entity_type == "character"
+        )
         character_edges = [
             {
                 "id": e.id,
@@ -505,6 +502,7 @@ def get_world_dashboard(
                 "description": c.description,
                 "personality": c.personality,
                 "first_mes": c.first_mes,
+                "has_card_evidence": has_card_evidence(vars(c)),
                 "default_location": c.default_location,
                 "default_time": c.default_time,
                 "schedule": (char_overlays.get(c.id) or {}).get("effective_schedule")
@@ -1086,21 +1084,19 @@ def get_world_presence(
     from services.living_world_service import resolve_world_presence
 
     state_snapshot = None
-    if timeline_id:
-        tl = session.get(Timeline, timeline_id)
-        if tl and tl.world_id == world_id:
-            if tl.chat_id:
-                c = session.get(Chat, tl.chat_id)
-                state_snapshot = c.state_snapshot if c else None
-            elif tl.story_id:
-                s = session.get(Story, tl.story_id)
-                state_snapshot = s.state_snapshot if s else None
-            if tick is None and not phase and isinstance(state_snapshot, dict):
-                wc = state_snapshot.get("world_clock") or {}
-                if isinstance(wc.get("tick"), int):
-                    tick = wc["tick"]
-                elif wc.get("time_of_day"):
-                    phase = str(wc["time_of_day"])
+    if timeline_id and timeline_id != "canon":
+        from services import timeline_service
+
+        if timeline_id == "latest":
+            resume = timeline_service.resume_by_world(session, [world_id]).get(world_id)
+            timeline_id = resume["timeline_id"] if resume else None
+        if timeline_id:
+            tl = session.get(Timeline, timeline_id)
+            if not tl or tl.world_id != world_id:
+                raise NotFoundError("Timeline", timeline_id)
+            state_snapshot = timeline_service.resolve_moment(session, tl)["snapshot"]
+            if tick is None and not phase:
+                tick = state_snapshot["world_clock"]["tick"]
 
     return resolve_world_presence(session, world_id, tick=tick, phase=phase, state_snapshot=state_snapshot)
 
@@ -1132,163 +1128,23 @@ def get_world_timeline_graph(
 
 
 @router.post("/{world_id}/re-enrich")
-def re_enrich_world(
+async def re_enrich_world(
     world_id: str,
+    request: PreviewRequest | None = None,
     session: Session = Depends(get_session),
-    world_repo: WorldRepository = Depends(get_world_repo),
 ):
-    """Upgrade an existing World in-place with Living World Persona, Scenario bundles, and Lorebook hygiene."""
-    from datetime import datetime, timezone
-    from core.entities import LorebookEntry, Persona
-    from services import timeline_service
-    from services.world_onboarding_service import _infer_persona_from_card, _infer_time_from_text
+    """Preview additive repairs to canon. No changes are made until explicit review."""
+    return await preview_world(session, world_id, request or PreviewRequest())
 
-    world = get_or_404(world_repo.get(world_id), "World", world_id)
-    characters = members_of(session, world_id, Character)
-    locations = members_of(session, world_id, Location)
-    lorebooks = members_of(session, world_id, Lorebook)
-    scenarios = members_of(session, world_id, Scenario)
-    personas = list(session.exec(select(Persona).where(Persona.world_id == world_id)).all())
 
-    cal = timeline_service.resolve_calendar(world)
-    default_phase = cal["phases"][0]["name"] if cal.get("phases") else "Evening"
-    default_tick = timeline_service.tick_of_phase(cal, default_phase)
-    primary_char = characters[0] if characters else None
-    default_loc = locations[0] if locations else None
-    all_char_ids = [c.id for c in characters]
-    all_lb_ids = [lb.id for lb in lorebooks]
-    now = datetime.now(timezone.utc)
-
-    personas_created = 0
-    world_persona = personas[0] if personas else None
-    if world_persona is None:
-        inferred = (
-            _infer_persona_from_card(
-                primary_char.name,
-                primary_char.description or "",
-                primary_char.scenario or "",
-                primary_char.first_mes or "",
-                getattr(primary_char, "suggested_persona", None),
-            )
-            if primary_char
-            else {}
-        )
-        pname = str(inferred.get("name") or inferred.get("role_title") or f"{world.name} Protagonist").strip()[:60]
-        pdesc = str(inferred.get("description") or "").strip() or f"A protagonist living in {world.name}."
-        world_persona = Persona(
-            name=pname,
-            description=pdesc,
-            world_id=world.id,
-            created_at=now,
-            updated_at=now,
-        )
-        session.add(world_persona)
-        session.flush()
-        personas_created += 1
-
-    scenarios_upgraded = 0
-    scenarios_created = 0
-    loc_by_name = {(l.name or "").strip().lower(): l for l in locations}
-
-    for scen in scenarios:
-        changed = False
-        if not getattr(scen, "scenario_kind", None):
-            scen.scenario_kind = "opening"
-            changed = True
-        if not (scen.character_ids or []) and all_char_ids:
-            scen.character_ids = [scen.character_id] if scen.character_id else all_char_ids[:4]
-            changed = True
-        scen_prose = scen.opening_message or scen.prompt_template or ""
-        if not scen.location_id and locations:
-            matched_loc = None
-            low_prose = scen_prose.lower()
-            for lname, lobj in loc_by_name.items():
-                if len(lname) >= 3 and lname in low_prose:
-                    matched_loc = lobj
-                    break
-            if matched_loc is None and primary_char and primary_char.default_location:
-                matched_loc = loc_by_name.get(primary_char.default_location.strip().lower())
-            scen.location_id = (matched_loc or default_loc).id
-            changed = True
-        if scen.start_day is None:
-            scen.start_day = 1
-            changed = True
-        if not scen.start_phase:
-            inferred_time = _infer_time_from_text(scen_prose, scen.description or "")
-            raw_phase = (
-                inferred_time
-                or (primary_char.default_time if primary_char and primary_char.default_time else None)
-                or default_phase
-            )
-            scen.start_phase = timeline_service.snap_phase(world, raw_phase)
-            changed = True
-        if scen.start_tick is None:
-            scen.start_tick = timeline_service.tick_of_phase(cal, scen.start_phase)
-            changed = True
-        if not (scen.lorebook_ids or []) and all_lb_ids:
-            scen.lorebook_ids = all_lb_ids
-            changed = True
-        if not scen.suggested_persona_id and world_persona:
-            scen.suggested_persona_id = world_persona.id
-            changed = True
-        if not scen.opening_message and scen.scenario_kind == "opening":
-            scen.opening_message = scen.prompt_template or (primary_char.first_mes if primary_char else None)
-            changed = True
-        if changed:
-            scen.updated_at = now
-            session.add(scen)
-            scenarios_upgraded += 1
-
-    # If the world has no scenarios at all but has a character with first_mes / alternate_greetings, mint First Scenarios
-    if not scenarios and primary_char:
-        greetings = [
-            g for g in [primary_char.first_mes, *(primary_char.alternate_greetings or [])] if g and str(g).strip()
-        ]
-        if not greetings:
-            greetings = [f"Begin your journey in {world.name} with {primary_char.name}."]
-        for idx, gtext in enumerate(greetings[:8]):
-            scen = Scenario(
-                name=f"{primary_char.name} — Opening" if idx == 0 else f"{primary_char.name} — Alternate Start #{idx}",
-                description=f"Starting scenario in {world.name}.",
-                prompt_template=str(gtext).strip(),
-                opening_message=str(gtext).strip(),
-                world_id=world.id,
-                character_id=primary_char.id,
-                character_ids=all_char_ids[:4],
-                location_id=default_loc.id if default_loc else None,
-                start_day=1,
-                start_phase=default_phase,
-                start_tick=default_tick,
-                lorebook_ids=all_lb_ids,
-                suggested_persona_id=world_persona.id if world_persona else None,
-                scenario_kind="opening",
-                is_primary=(idx == 0),
-                variant_index=idx,
-                created_at=now,
-                updated_at=now,
-            )
-            session.add(scen)
-            scenarios_created += 1
-
-    # Lorebook hygiene: keyless entries -> always_on=True, keyed entries -> always_on=False (if not explicitly set)
-    lore_entries_updated = 0
-    if all_lb_ids:
-        lb_entries = list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id.in_(all_lb_ids))).all())
-        for e in lb_entries:
-            keys = [k for k in (e.keys or []) if k]
-            if not keys and not e.always_on:
-                e.always_on = True
-                session.add(e)
-                lore_entries_updated += 1
-
-    session.commit()
-    return {
-        "world_id": world.id,
-        "personas_created": personas_created,
-        "scenarios_upgraded": scenarios_upgraded,
-        "scenarios_created": scenarios_created,
-        "lore_entries_updated": lore_entries_updated,
-    }
+@router.post("/{world_id}/re-enrich/apply")
+def apply_world_enrichment(
+    world_id: str,
+    request: ApplyRequest,
+    session: Session = Depends(get_session),
+):
+    """Save selected additions without changing any existing timeline."""
+    return apply_review(session, world_id, request)
 
 
 WORLD_ART_PRESETS: dict[str, dict] = {
@@ -1976,11 +1832,14 @@ def promote_discovered_npc(
     # Remove from chat's discovered_npcs and scene_extras lists if chat_id was supplied
     if payload.chat_id:
         chat = session.get(Chat, payload.chat_id)
+        if chat and chat.world_id != world_id:
+            raise ValidationError("Promote a local from this world.", field="chat_id")
         if chat and isinstance(chat.state_snapshot, dict):
+            from services.owner_moments import resolved_owner, stage_editor_change
             from services.updater_service import snapshot_copy
 
-            snap = snapshot_copy(chat.state_snapshot)
-            changed = False
+            snap = snapshot_copy(resolved_owner(session, chat).state_snapshot)
+            changed = {}
             for list_key in ("discovered_npcs", "scene_extras"):
                 items = snap.get(list_key)
                 if isinstance(items, list):
@@ -1990,10 +1849,12 @@ def promote_discovered_npc(
                         if not (isinstance(d, dict) and str(d.get("name") or "").strip().lower() == clean_name.lower())
                     ]
                     if len(filtered) != len(items):
-                        snap[list_key] = filtered
-                        changed = True
+                        changed[list_key] = filtered
             if changed:
-                chat.state_snapshot = snap
+                if chat.timeline_id:
+                    stage_editor_change(session, chat, {"state_snapshot": changed})
+                else:
+                    chat.state_snapshot = {**snap, **changed}
                 chat.updated_at = now
                 session.add(chat)
 
@@ -2058,11 +1919,15 @@ async def generate_world_starter_art(
 
     queued: list[dict] = []
     locs = [
-        l for l in session.exec(select(Location).where(Location.world_id == world.id)).all()
+        l
+        for l in session.exec(select(Location).where(Location.world_id == world.id)).all()
         if not l.image_path and "auto-discovered" not in (l.tags or [])
     ]
     for loc in locs[: max(0, min(8, max_locations))]:
-        prompt = (loc.image_prompt or f"scenic environment art of {loc.name} in {world.name}, atmospheric lighting, no characters").strip()
+        prompt = (
+            loc.image_prompt
+            or f"scenic environment art of {loc.name} in {world.name}, atmospheric lighting, no characters"
+        ).strip()
         if style_tokens and style_tokens.split(",")[0].strip().lower() not in prompt.lower():
             prompt = f"{prompt}, {style_tokens}"
         try:
@@ -2080,7 +1945,8 @@ async def generate_world_starter_art(
             queued.append({"kind": "location", "id": loc.id, "name": loc.name, "error": str(exc)[:160]})
 
     chars = [
-        c for c in session.exec(select(Character).where(Character.world_id == world.id)).all()
+        c
+        for c in session.exec(select(Character).where(Character.world_id == world.id)).all()
         if not c.avatar_path and (c.presence_kind or "person") == "person"
     ]
     for ch in chars[: max(0, min(6, max_portraits))]:

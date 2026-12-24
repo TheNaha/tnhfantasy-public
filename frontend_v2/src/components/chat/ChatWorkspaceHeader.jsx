@@ -3,11 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import {
     PanelLeftOpen, PanelLeftClose, PanelRightOpen, MessageSquare, Sparkles,
     Loader2, Download, FileJson, BookOpen, BookMarked, GitBranch, Search,
-    X, UserPlus, Tv, MoreHorizontal, ArrowLeft, Clock, Flame, Eye, EyeOff, Type, RotateCcw, Maximize2, Minimize2
+    X, UserPlus, Tv, MoreHorizontal, ArrowLeft, Eye, EyeOff, Type, RotateCcw, Maximize2, Minimize2
 } from 'lucide-react';
 import clsx from 'clsx';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import CompanionPickerModal from './CompanionPickerModal';
+import { formatWorldClock } from '../../utils/worldClock';
+import { useForkHere, useRewindTimeline } from '../../hooks/useTimeline';
+import { useConfirmation } from '../../store/confirmationStore';
 import WorldStagePill from '../workspace/WorldStagePill';
 
 export default function ChatWorkspaceHeader({
@@ -25,8 +28,6 @@ export default function ChatWorkspaceHeader({
     exportToStoryMutation,
     messages,
     setTimelineVisible,
-    contextCollapsed,
-    setContextCollapsed,
     onSearchChange,
     characters = [],
     targetCharacterId = '',
@@ -39,8 +40,7 @@ export default function ChatWorkspaceHeader({
     worlds = [],
     onMentionCharacter,
     onOpenLedger,
-    consequenceThreadCount = 0,
-    nearbyExtraCount = 0,
+    scene, view = 'play', directorOpen, onDirector, onReturnToPlay, onOwnerChange, setShowScenesModal,
     portraitCollapsed = false,
     onTogglePortrait,
     isInterfacePrimary = false,
@@ -80,8 +80,22 @@ export default function ChatWorkspaceHeader({
         setSearchQuery(value);
         onSearchChange?.(value);
     };
-    return (
-        <div className="h-12 lg:h-14 border-b border-[var(--atelier-border)] flex items-center justify-between px-2 sm:px-4 shrink-0 atelier-glass-strong z-20 gap-1.5 sm:gap-2 relative">
+    const fork = useForkHere();
+    const rewind = useRewindTimeline();
+    const { confirm } = useConfirmation();
+    const [problem, setProblem] = useState('');
+    const clock = scene?.world_clock;
+    const present = scene?.present || [];
+    const handlePath = async (restore) => {
+        if (restore && !await confirm({ title: 'Return to the original future?', message: 'Resume the latest moment on this path.', confirmText: 'Return' })) return;
+        const common = { timelineId: scene.timeline_id, playVersion: scene.play_version };
+        setProblem('');
+        try {
+            onOwnerChange(restore ? await rewind.mutateAsync({ ...common, commitId: scene.tip_commit_id }) : await fork.mutateAsync(common));
+        } catch (err) { setProblem(err.data?.error || err.message); }
+    };
+    return <header className="relative z-20 border-b border-[var(--atelier-border)] atelier-glass-strong">
+        <div className="h-12 lg:h-14 flex items-center justify-between px-2 sm:px-4 shrink-0 gap-1 sm:gap-2 relative">
             <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 overflow-hidden">
                 <button
                     type="button"
@@ -91,11 +105,11 @@ export default function ChatWorkspaceHeader({
                 >
                     {chatsCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
                 </button>
-                {activeChat?.world_id && (
+                {activeChat?.id === activeChatId && activeChat?.world_id && (
                     <button
                         type="button"
-                        onClick={() => navigate(`/worlds/${activeChat.world_id}`)}
-                        className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-gray-400 hover:text-cyan-200 hover:bg-white/5 text-2xs font-medium transition-colors shrink-0"
+                        onClick={() => navigate(`/worlds/${activeChat.world_id}${activeChat.timeline_id ? `?timeline=${activeChat.timeline_id}` : ''}`)}
+                        className="inline-flex min-h-11 min-w-11 justify-center items-center rounded-lg text-gray-300 hover:bg-white/5 shrink-0"
                         title="Back to World Hub"
                         aria-label="Back to World Hub"
                     >
@@ -103,7 +117,7 @@ export default function ChatWorkspaceHeader({
                     </button>
                 )}
                 {/* Companion & Character Roster Tray */}
-                <div className="flex items-center -space-x-1.5 sm:space-x-1 shrink-0">
+                <div className={clsx("items-center -space-x-1.5 sm:space-x-1 shrink-0", activeChat?.timeline_id && !directorOpen ? "hidden" : "flex")}>
                     {/* Primary Character Avatar */}
                     <button
                         type="button"
@@ -167,9 +181,9 @@ export default function ChatWorkspaceHeader({
                         </button>
                     )}
                 </div>
-                <div className="min-w-[120px] flex-1">
+                <div className="min-w-0 flex-1">
                     <h2 className="font-semibold text-[var(--atelier-text)] flex items-center gap-1.5 text-sm leading-tight">
-                        <span className="truncate">{activeChat?.name || 'Roleplay Session'}</span>
+                        <span className="truncate">{scene?.name || activeChat?.name || 'Roleplay Session'}</span>
                         <button
                             type="button"
                             onClick={triggerAutoTitle}
@@ -180,11 +194,11 @@ export default function ChatWorkspaceHeader({
                             {isGeneratingTitle ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
                         </button>
                     </h2>
-                    <p className="text-2xs text-gray-400 truncate leading-tight">
+                    {!activeChat?.timeline_id && <p className="text-2xs text-gray-400 truncate leading-tight">
                         {linkedCharacter ? linkedCharacter.name : (activeChatId ? 'Narrator / World' : 'Select a chat')}
                         {activeChat?.persona_name && ` · as ${activeChat.persona_name}`}
                         {activeChat?.world_role && ` · ${activeChat.world_role}`}
-                    </p>
+                    </p>}
                 </div>
             </div>
 
@@ -202,21 +216,6 @@ export default function ChatWorkspaceHeader({
                         <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" />
                     </div>
                 )}
-                {activeChat?.id && (
-                    <WorldStagePill
-                        worldId={activeChat.world_id}
-                        worlds={worlds}
-                        timelineId={activeChat.timeline_id}
-                        locationId={activeChat.location_id}
-                        locationLabel={activeChat.story_location || activeChat.state_snapshot?.location || activeChat.state_snapshot?.story_location}
-                        storyTime={activeChat.story_time}
-                        stateSnapshot={activeChat.state_snapshot}
-                        ownerKind="chat"
-                        ownerId={activeChatId}
-                        onMentionCharacter={onMentionCharacter}
-                        className="hidden xl:inline-flex max-w-[240px] 2xl:max-w-[380px]"
-                    />
-                )}
                 {activeChatId && onToggleBookView && (
                     <div
                         className="inline-flex items-center rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] p-0.5 shrink-0"
@@ -225,11 +224,11 @@ export default function ChatWorkspaceHeader({
                     >
                         <button
                             type="button"
-                            onClick={() => bookViewOpen && onToggleBookView()}
+                            onClick={onReturnToPlay}
                             data-testid="chronicle-play-view-btn"
                             className={clsx(
-                                'px-2 py-1 rounded-md text-2xs font-medium transition-colors',
-                                !bookViewOpen
+                                'min-h-11 min-w-11 px-2 rounded-md text-xs font-medium transition-colors',
+                                !bookViewOpen && view === 'play'
                                     ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
                                     : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
                             )}
@@ -240,9 +239,9 @@ export default function ChatWorkspaceHeader({
                         <button
                             type="button"
                             onClick={() => !bookViewOpen && onToggleBookView()}
-                            data-testid="chronicle-book-view-btn"
+                            data-testid="chronicle-book-view-btn" aria-label="Book"
                             className={clsx(
-                                'inline-flex items-center gap-1 px-2 py-1 rounded-md text-2xs font-medium transition-colors',
+                                'inline-flex items-center gap-1 min-h-11 min-w-11 px-2 rounded-md text-xs font-medium transition-colors',
                                 bookViewOpen
                                     ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
                                     : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
@@ -261,32 +260,10 @@ export default function ChatWorkspaceHeader({
                         data-testid="chronicle-chapters-btn"
                         aria-label="Open chapter outline"
                         title="Chapter Outline & Dividers"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] transition-colors shrink-0"
+                        className="hidden sm:inline-flex items-center gap-1 px-2 min-h-11 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] transition-colors shrink-0"
                     >
                         <BookMarked size={12} className="text-[var(--atelier-accent)]" />
                         {chapterCount > 0 && <span className="hidden sm:inline">{chapterCount}</span>}
-                    </button>
-                )}
-                {activeChatId && onOpenLedger && (
-                    <button
-                        type="button"
-                        onClick={onOpenLedger}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-gray-100 text-2xs font-medium transition-colors shrink-0"
-                        style={{ boxShadow: 'inset 0 0 0 1px var(--world-accent-border, rgba(255,255,255,0.12))' }}
-                        title="Open World drawer, time controls & active threads"
-                    >
-                        <Clock size={12} style={{ color: 'var(--world-accent, #22d3ee)' }} />
-                        <span className="hidden sm:inline">World</span>
-                        {consequenceThreadCount > 0 && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-200 text-3xs font-semibold">
-                                <Flame size={9} />{consequenceThreadCount}
-                            </span>
-                        )}
-                        {nearbyExtraCount > 0 && (
-                            <span className="hidden xl:inline px-1.5 py-0.2 rounded-full bg-white/10 text-gray-200 text-3xs font-medium">
-                                +{nearbyExtraCount}
-                            </span>
-                        )}
                     </button>
                 )}
                 {onToggleFocusMode && (
@@ -398,12 +375,12 @@ export default function ChatWorkspaceHeader({
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => { setMenuOpen(false); setTimelineVisible(true); }}
+                                    onClick={() => { setMenuOpen(false); onDirector('lore'); setTimelineVisible(true); }}
                                     className="w-full px-3 py-2 text-left flex items-center gap-2 text-gray-200 hover:bg-white/5"
                                 >
                                     <GitBranch size={13} /> Branch timeline
                                 </button>
-                                {canToggleStageCard && onTogglePortrait && (
+                                {directorOpen && canToggleStageCard && onTogglePortrait && (
                                     <button
                                         type="button"
                                         onClick={() => { setMenuOpen(false); onTogglePortrait(); }}
@@ -443,7 +420,8 @@ export default function ChatWorkspaceHeader({
                                         <BookOpen size={13} />
                                         {bookViewOpen ? 'Return to Interactive Timeline' : 'Open Typeset Book View'}
                                     </button>
-                                ) : (
+                                ) : null}
+                                {(directorOpen || !activeChat?.timeline_id) && (
                                     <button
                                         type="button"
                                         onClick={() => { setMenuOpen(false); handleExportToStory(); }}
@@ -474,17 +452,12 @@ export default function ChatWorkspaceHeader({
                         </>
                     )}
                 </div>
-                {contextCollapsed && (
-                    <button
-                        type="button"
-                        onClick={() => setContextCollapsed(false)}
-                        className="hidden lg:inline-flex items-center gap-1 px-2 py-1 text-2xs font-semibold text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg transition-colors shrink-0"
-                        title="Show Context & Settings panel"
-                    >
-                        <PanelRightOpen size={14} />
-                        <span className="hidden xl:inline">GM</span>
-                    </button>
-                )}
+                {activeChatId && !bookViewOpen && <button type="button"
+                    onClick={() => onDirector?.('world')} className="hidden sm:inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs hover:bg-white/10">
+                    <PanelRightOpen size={14} />Director
+                </button>}
+                {activeChatId && <button type="button" aria-label="Scenes gallery" title="Scenes gallery" onClick={() => setShowScenesModal?.(true)}
+                    className="min-h-11 min-w-11 inline-flex items-center justify-center"><Tv size={16} /></button>}
             </div>
 
             <CompanionPickerModal
@@ -496,5 +469,34 @@ export default function ChatWorkspaceHeader({
                 onSave={(ids) => handleChatUpdate?.({ additional_character_ids: ids })}
             />
         </div>
-    );
+        {scene && !bookViewOpen && <div className="max-w-5xl mx-auto px-3 sm:px-5 pb-1 text-xs">
+            <div className="flex flex-wrap gap-x-3 items-center">
+                <div className="min-w-0 flex-1 basis-56">
+                    <span className="text-[var(--atelier-accent)] font-semibold">{scene.persona?.name || 'Traveler'}</span>
+                    <span> · {[scene.location?.name, scene.location?.sub_location].filter(Boolean).join(' / ') || 'Place needs linking'}</span>
+                    {clock && <span className="block text-[var(--atelier-text-muted)] mt-1">{formatWorldClock(scene.calendar, clock.day, clock.tick, clock.time_of_day)}</span>}
+                </div>
+                {present.length > 0 && <div className="flex items-center flex-wrap gap-x-2"><span className="text-[var(--atelier-text-muted)]">With you</span>
+                    {present.map(person => <button key={person.id} className="min-h-11 hover:underline" aria-pressed={targetCharacterId === person.id}
+                        onClick={() => setTargetCharacterId?.(targetCharacterId === person.id ? '' : person.id)}>{person.name}</button>)}
+                </div>}
+                <div className="flex items-center gap-1 ml-auto">
+                    <button className="min-h-11 min-w-11 px-2 rounded-lg hover:bg-white/10" onClick={() => onOpenLedger('journal')}>Journal</button>
+                    <button className="min-h-11 min-w-11 px-2 rounded-lg hover:bg-white/10" onClick={() => onOpenLedger('map')}>Map</button>
+                    {directorOpen && <WorldStagePill worldId={scene.world_id} worlds={worlds} timelineId={scene.timeline_id}
+                        locationId={scene.location?.id} ownerKind="chat" ownerId={activeChatId} onMentionCharacter={onMentionCharacter}
+                        scene={scene} view="director" onOwnerChange={onOwnerChange} onOpenMap={() => onOpenLedger('map')} />}
+                </div>
+            </div>
+            {scene.recap && <p className="truncate py-1 text-[var(--atelier-text-muted)]">{scene.recap}</p>}
+            {scene.approximate && <p className="text-amber-200">Approximate scene</p>}
+            {scene.needs_link && <button className="min-h-11 text-amber-200" onClick={() => onDirector('world')}>Place needs linking · Link place</button>}
+            {scene.rewound && <div className="flex items-center flex-wrap gap-x-4 text-amber-100">
+                <span>Rewound · Your original future is safe.</span>
+                <button className="min-h-11 underline" disabled={fork.isPending || rewind.isPending} onClick={() => handlePath(false)}>Continue on a new path</button>
+                <button className="min-h-11 underline" disabled={fork.isPending || rewind.isPending} onClick={() => handlePath(true)}>Return to original future</button>
+                {problem && <span role="alert">{problem}</span>}
+            </div>}
+        </div>}
+    </header>;
 }
