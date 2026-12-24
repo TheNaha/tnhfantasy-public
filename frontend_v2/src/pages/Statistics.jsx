@@ -430,7 +430,7 @@ const Statistics = () => {
                         <div className="text-4xl font-black tracking-tight text-emerald-400 relative z-10 drop-shadow-[0_0_15px_rgba(52,211,153,0.3)]">
                             {data?.performance?.success_rate != null
                                 ? (data.performance.success_rate * 100).toFixed(0) + '%'
-                                : '100%'}
+                                : '—'}
                         </div>
                     </motion.div>
                 </motion.div>
