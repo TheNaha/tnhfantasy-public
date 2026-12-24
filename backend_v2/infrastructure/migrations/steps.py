@@ -3173,7 +3173,8 @@ def _migration_049_seed_starter_pack(conn) -> bool:
             now = datetime.now(timezone.utc).isoformat()
             _scen_cols = {col["name"] for col in inspector.get_columns("scenarios")}
             _primary_col = ", is_primary" if "is_primary" in _scen_cols else ""
-            _primary_val = ", 1" if "is_primary" in _scen_cols else ""
+            _primary_literal = "TRUE" if conn.dialect.name == "postgresql" else "1"
+            _primary_val = f", {_primary_literal}" if "is_primary" in _scen_cols else ""
             # `scenario_kind` (migration 133) is NOT NULL on a fresh ORM-created
             # table with the default only in Python, so a seed INSERT must name
             # it — the same fresh-vs-migrated trap as `sort_order` below.
