@@ -218,12 +218,14 @@ export default function InpaintGenerator() {
                         <p className="text-xs text-gray-500">
                             Blur mask edges for smoother blending
                         </p>
+                        <div className="pt-2 border-t border-white/5">
+                            <FastModeToggle fastMode={fastMode} setFastMode={setFastMode} />
+                        </div>
                     </div>
                 </>
             }
             rightColumnBottom={
                 <>
-                    <div className="mb-3"><FastModeToggle fastMode={fastMode} setFastMode={setFastMode} /></div>
                     <GenerateActionBar
                         generating={generating}
                         progress={progress}

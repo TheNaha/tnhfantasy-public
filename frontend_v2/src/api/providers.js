@@ -115,9 +115,6 @@ export const providersApi = {
     // Engine operations
     // -------------------------------------------------------------------------
 
-    /** Fetch live metrics for the provider's in-process engine. */
-    getLiveMetrics: (providerId, options = {}) => api.get(`${P}/${providerId}/live-metrics`, options),
-
     /**
      * Run initial engine setup (create volumes, upload base files, etc.).
      * Only needed once when a Modal provider is first configured.

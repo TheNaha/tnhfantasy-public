@@ -11,7 +11,7 @@ from api.routes.world_vault.branches import (
     BRANCH_PAGE_DEFAULT_LIMIT,
     BRANCH_PAGE_MAX_LIMIT,
 )
-from core.entities import Chat, Message, MessageRole
+from core.entities import Chat, Message, MessageRole, Timeline
 
 
 def _seed_messages(session, chat, count, *, start=None):
@@ -93,6 +93,9 @@ def test_create_branch(client, session, chat_with_messages):
     assert data["branch_id"]
     assert data["branch_name"] == "Alternative greeting"
     assert data["anchor_message_id"] == msg1.id
+    fork_timeline = session.get(Timeline, data["timeline_id"])
+    assert fork_timeline.last_played_at is not None
+    assert fork_timeline.play_version == 0
 
 
 def test_get_alternates(client, session, chat_with_messages):

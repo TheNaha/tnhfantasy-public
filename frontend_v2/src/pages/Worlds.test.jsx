@@ -64,6 +64,11 @@ const DEFAULT_WORLDS = [
         id: 'world-1',
         name: 'Age of Embers',
         description: 'A dragon war epic',
+        resume: {
+            timeline_id: 'timeline-resume', chat_id: 'resume-chat', story_id: null,
+            name: 'Day Four', persona_name: 'Aria', day: 4, tick: 360, phase: 'Morning',
+            location: 'Cinderfall', played_at: '2026-01-03T00:00:00Z', approximate: false,
+        },
         counts: { Character: 2, Story: 3, Chat: 4, Location: 5, Lorebook: 0, Scenario: 0, VoiceModel: 0 },
     },
     {
@@ -102,8 +107,8 @@ function makeClient() {
 }
 
 function PathProbe() {
-    const { pathname } = useLocation();
-    return <div data-testid="pathname">{pathname}</div>;
+    const { pathname, search } = useLocation();
+    return <div data-testid="pathname">{pathname}{search}</div>;
 }
 
 function renderWorlds() {
@@ -269,6 +274,15 @@ describe('Worlds page', () => {
         expect(screen.getByText('4')).toBeInTheDocument();
         expect(screen.getByText('5')).toBeInTheDocument();
     });
+    it('resumes only the server-selected last-played owner from a world card', async () => {
+        renderWorlds();
+        await screen.findByText('Age of Embers');
+
+        expect(screen.getByText(/Aria · Cinderfall · .*06:00/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Resume Day Four' }));
+        expect(screen.getByTestId('pathname')).toHaveTextContent('/chat/resume-chat');
+    });
+
 
     it('filters the world list by search query', async () => {
         renderWorlds();
@@ -412,6 +426,23 @@ describe('Worlds page', () => {
         await waitFor(() => {
             expect(screen.getByTestId('pathname')).toHaveTextContent('/chat/chat-1');
         });
+    });
+
+    it('opens timeline owners through their real owner routes from the quick dashboard', async () => {
+        mockApi.get.mockImplementation((url) => {
+            if (url.endsWith('/dashboard')) return Promise.resolve(DASHBOARD);
+            if (url.endsWith('/timelines')) return Promise.resolve({ timelines: [{
+                id: 'tl-story', kind: 'story', story_id: 'story-9', chat_id: null,
+                name: 'A Lived Story', start_day: 1, start_tick: 300, start_location_label: 'Cinderfall', commit_count: 1,
+            }] });
+            return Promise.resolve(DEFAULT_WORLDS);
+        });
+        renderWorlds();
+        await screen.findByText('Age of Embers');
+        fireEvent.click(screen.getAllByTitle('Open')[0]);
+        const lane = await screen.findByTestId('world-timeline-lane-tl-story');
+        fireEvent.click(lane);
+        expect(screen.getByTestId('pathname')).toHaveTextContent('/story/story-9');
     });
 
     it('closes the form modal on Escape', async () => {

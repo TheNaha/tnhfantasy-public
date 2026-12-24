@@ -206,18 +206,19 @@ describe('useChats mutations', () => {
     it('useSendMessage appends an optimistic message and rolls back on error', async () => {
         apiMock.post.mockRejectedValue(new Error('fail'));
         const { wrapper, queryClient } = createWrapper();
-        queryClient.setQueryData(['world_vault', 'messages', 'c1'], [{ id: 'm0', role: 'user', content: 'a' }]);
+        const key = ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'play'];
+        queryClient.setQueryData(key, [{ id: 'm0', role: 'user', content: 'a' }]);
         const { result } = renderHook(() => useSendMessage(), { wrapper });
 
         await act(async () => {
             try {
-                await result.current.mutateAsync({ chatId: 'c1', message: { role: 'user', content: 'b' } });
+                await result.current.mutateAsync({ chatId: 'c1', view: 'play', message: { role: 'user', content: 'b' } });
             } catch {
                 /* expected */
             }
         });
 
-        const messages = queryClient.getQueryData(['world_vault', 'messages', 'c1']);
+        const messages = queryClient.getQueryData(key);
         expect(messages).toHaveLength(1);
         expect(messages[0].content).toBe('a');
     });
@@ -226,14 +227,13 @@ describe('useChats mutations', () => {
         apiMock.post.mockResolvedValue({ id: 'm-new' });
         const { wrapper, queryClient } = createWrapper();
 
-        // This is the key shape useMessages actually uses
-        // ([...,'messages',chatId,limit,offset,branch,search,tail]). The
-        // optimistic update is a PREFIX update, so it must land here.
-        const realKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc'];
+        // This is the key shape useMessages actually uses, including its view
+        // suffix. The optimistic update targets the submitted thread and view.
+        const realKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'play'];
         queryClient.setQueryData(realKey, [{ id: 'm1', content: 'earlier' }]);
 
         const { result } = renderHook(() => useSendMessage(), { wrapper });
-        await act(async () => result.current.mutateAsync({ chatId: 'c1', message: { role: 'user', content: 'hi' } }));
+        await act(async () => result.current.mutateAsync({ chatId: 'c1', view: 'play', message: { role: 'user', content: 'hi' } }));
 
         const messages = queryClient.getQueryData(realKey);
         expect(messages).toHaveLength(2);
@@ -250,16 +250,50 @@ describe('useChats mutations', () => {
         apiMock.post.mockResolvedValue({ id: 'm-new' });
         const { wrapper, queryClient } = createWrapper();
 
-        // Same shape, but the search slot (second from the end) is populated:
-        // these rows are a server answer to `?q=`, so an optimistic bubble that
-        // does not match the query must not appear in them.
-        const searchKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', 'dragon', 'asc'];
+        // A search result is a server answer to `?q=`, so an optimistic bubble
+        // that does not match the query must not appear in it.
+        const searchKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', 'dragon', 'asc', 'play'];
         queryClient.setQueryData(searchKey, [{ id: 'm1', content: 'a dragon appears' }]);
 
         const { result } = renderHook(() => useSendMessage(), { wrapper });
         await act(async () => result.current.mutateAsync({ chatId: 'c1', message: { role: 'user', content: 'hi' } }));
 
         expect(queryClient.getQueryData(searchKey)).toHaveLength(1);
+    });
+
+    it('scopes optimistic writes and terminal invalidation to the submitted thread and view', async () => {
+        apiMock.post.mockResolvedValue({ id: 'm-new' });
+        const { wrapper, queryClient } = createWrapper();
+        const target = ['world_vault', 'messages', 'c1', 100, 0, 'branch-a', '', 'asc', 'play'];
+        const olderPage = ['world_vault', 'messages', 'c1', 100, 100, 'branch-a', '', 'asc', 'play'];
+        const searchPage = ['world_vault', 'messages', 'c1', 100, 0, 'branch-a', 'clue', 'asc', 'play'];
+        const director = ['world_vault', 'messages', 'c1', 100, 0, 'branch-a', '', 'asc', 'director'];
+        const siblingThread = ['world_vault', 'messages', 'c1', 100, 0, 'branch-b', '', 'asc', 'play'];
+        const otherOwner = ['world_vault', 'messages', 'c2', 100, 0, 'branch-a', '', 'asc', 'play'];
+        for (const key of [target, olderPage, searchPage, director, siblingThread, otherOwner]) {
+            queryClient.setQueryData(key, [{ id: `seed-${key[2]}-${key[4]}-${key[5]}-${key[8]}` }]);
+        }
+
+        const { result } = renderHook(() => useSendMessage(), { wrapper });
+        await act(async () => result.current.mutateAsync({
+            chatId: 'c1',
+            view: 'play',
+            message: { role: 'user', content: 'hi', branch_id: 'branch-a' },
+        }));
+
+        expect(queryClient.getQueryData(target)).toHaveLength(2);
+        expect(queryClient.getQueryData(target)[1]).toMatchObject({ content: 'hi', branch_id: 'branch-a', optimistic: true });
+        expect(queryClient.getQueryData(olderPage)).toHaveLength(1);
+        expect(queryClient.getQueryData(searchPage)).toHaveLength(1);
+        expect(queryClient.getQueryData(director)).toHaveLength(1);
+        expect(queryClient.getQueryData(siblingThread)).toHaveLength(1);
+        expect(queryClient.getQueryData(otherOwner)).toHaveLength(1);
+        expect(queryClient.getQueryState(target).isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(olderPage).isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(searchPage).isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(director).isInvalidated).toBe(false);
+        expect(queryClient.getQueryState(siblingThread).isInvalidated).toBe(false);
+        expect(queryClient.getQueryState(otherOwner).isInvalidated).toBe(false);
     });
 
     it('useIllustrateChat posts with an empty image_prompt fallback', async () => {

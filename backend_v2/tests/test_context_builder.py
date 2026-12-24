@@ -28,6 +28,7 @@ def _msg(role: str, content: str, **extra) -> dict:
 
 # ── estimate_tokens ─────────────────────────────────────────────────────────
 
+
 def test_estimate_tokens_empty_is_zero():
     assert estimate_tokens("") == 0
 
@@ -41,11 +42,9 @@ def test_estimate_tokens_grows_with_text():
 
 # ── parse_mes_example ───────────────────────────────────────────────────────
 
+
 def test_parse_mes_example_blocks():
-    example = (
-        "<START>\n{{user}}: Hi!\n{{char}}: Hello there!\n"
-        "<START>\n{{user}}: Second turn\n{{char}}: Reply two\n"
-    )
+    example = "<START>\n{{user}}: Hi!\n{{char}}: Hello there!\n<START>\n{{user}}: Second turn\n{{char}}: Reply two\n"
     pairs = parse_mes_example(example, char_name="Aria", user_name="Kai")
     assert pairs == [
         {"role": "user", "content": "Hi!"},
@@ -62,6 +61,7 @@ def test_parse_mes_example_empty():
 
 # ── build_character_system_prompt ───────────────────────────────────────────
 
+
 def test_build_character_system_prompt_includes_fields():
     char = Character(name="Aria", description="A mage", personality="Curious", scenario="City of Aetheria")
     prompt = build_character_system_prompt(char)
@@ -72,6 +72,7 @@ def test_build_character_system_prompt_includes_fields():
 
 
 # ── prune_context ───────────────────────────────────────────────────────────
+
 
 def test_prune_context_drops_oldest_unpinned_first():
     msgs = [
@@ -158,6 +159,7 @@ def test_prune_context_matches_by_content_not_identity():
 
 # ── build_system_prompt_sections (DB) ───────────────────────────────────────
 
+
 def _seed_character(session: Session) -> Character:
     char = Character(
         name="Aria",
@@ -186,9 +188,7 @@ def test_sections_character_block_and_tavern_vars(session):
 
 def test_sections_override_replaces_character(session):
     char = _seed_character(session)
-    sections = build_system_prompt_sections(
-        session, character=char, system_prompt_override="Custom prompt entirely"
-    )
+    sections = build_system_prompt_sections(session, character=char, system_prompt_override="Custom prompt entirely")
     by_key = {s["key"]: s for s in sections}
     assert "chat_prompt" in by_key
     assert by_key["chat_prompt"]["source"] == "override"
@@ -268,6 +268,7 @@ def test_sections_story_pov(session):
 
 # ── build_chat_context (DB) ─────────────────────────────────────────────────
 
+
 @pytest.fixture(autouse=True)
 def _chat_x_parent(session):
     """Every build_chat_context test seeds Message(chat_id="chat-x").
@@ -277,6 +278,7 @@ def _chat_x_parent(session):
     the equivalent inserts would have been rejected by Postgres.
     """
     from core.entities import Chat as _Chat
+
     if session.get(_Chat, "chat-x") is None:
         session.add(_Chat(id="chat-x", name="Context Chat"))
         session.commit()
@@ -295,14 +297,16 @@ def test_build_chat_context_assembles_and_maps_messages(session):
     session.add_all(messages)
     session.commit()
 
-    system_prompt, all_msgs = build_chat_context(
-        session, messages, characters=[char], persona_name="Kai"
-    )
+    system_prompt, all_msgs = build_chat_context(session, messages, characters=[char], persona_name="Kai")
     assert system_prompt
     assert "Aria" in system_prompt
     roles = [m["role"] for m in all_msgs]
     assert roles[0] == "system"
-    assert all_msgs[0]["content"] == system_prompt
+    # The static prefix is the leading system turn; per-turn state goes into a
+    # separate dynamic-tail system turn injected before the latest user turn
+    # so the prefix stays cache-stable.
+    assert system_prompt.startswith(all_msgs[0]["content"])
+    assert any(m["content"].startswith("[Live Scene Context — Current Turn]") for m in all_msgs[:-1])
     # Example dialogue inserted between system prompt and conversation
     assert any(m.get("content", "").startswith("[Example dialogue") for m in all_msgs)
     assert all_msgs[-2]["role"] == "user"
@@ -356,8 +360,7 @@ def test_build_chat_context_pins_narrator_as_prunable(session):
     instruction one.
     """
     messages = [
-        Message(chat_id="chat-x", role=MessageRole.SYSTEM, content="rain falls",
-                kind=MessageKind.NARRATOR),
+        Message(chat_id="chat-x", role=MessageRole.SYSTEM, content="rain falls", kind=MessageKind.NARRATOR),
         Message(chat_id="chat-x", role=MessageRole.USER, content="I go inside"),
     ]
     session.add_all(messages)
@@ -388,12 +391,8 @@ def test_a_narrator_turn_is_prunable_rather_than_exempt(session):
     narration dropped, which is the whole claim.
     """
     msgs = [
-        {"role": "assistant", "content": "[Narration] " + ("rain falls " * 200),
-         "_kind": "narrator", "_pinned": False},
-    ] + [
-        {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}", "_pinned": False}
-        for i in range(1, 5)
-    ]
+        {"role": "assistant", "content": "[Narration] " + ("rain falls " * 200), "_kind": "narrator", "_pinned": False},
+    ] + [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}", "_pinned": False} for i in range(1, 5)]
 
     pruned = prune_context(msgs, max_tokens=200)
 
@@ -409,8 +408,7 @@ def test_a_pinned_narrator_turn_is_never_pruned():
     narrator that is pinned must not be droppable just because of its kind.
     """
     msgs = [
-        {"role": "assistant", "content": "[Narration] rain falls",
-         "_kind": "narrator", "_pinned": True},
+        {"role": "assistant", "content": "[Narration] rain falls", "_kind": "narrator", "_pinned": True},
         {"role": "user", "content": "I go inside", "_pinned": False},
     ]
     budget = estimate_tokens("SYS") + estimate_tokens("I go inside")
@@ -517,3 +515,20 @@ def test_chat_context_kwargs_with_overrides(session):
     assert kwargs["lorebook_ids"] == ["override-lb"]
     assert kwargs["max_context_tokens"] == 1024
     assert kwargs["characters"] == []
+
+
+def test_legacy_message_without_audience_stays_visible_to_character_viewers():
+    """Pre-audience rows carry no scope; a character viewer still sees user turns."""
+    from core.entities import Message, MessageRole
+    from services.world_knowledge import allows, message_audience
+
+    legacy_user = Message(chat_id="c", role=MessageRole.USER, content="Hello")
+    assert allows(message_audience(legacy_user), "character:aria")
+    assert allows(message_audience(legacy_user), "persona")
+    scoped_private = Message(
+        chat_id="c",
+        role=MessageRole.CHAR,
+        content="Secret",
+        message_metadata={"audience": ["character:other"]},
+    )
+    assert not allows(message_audience(scoped_private), "character:aria")

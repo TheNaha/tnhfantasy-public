@@ -26,9 +26,11 @@ vi.mock('../../hooks/useStreamingJobs', () => ({ useActiveChatStreams: () => [] 
 vi.mock('../../hooks/useTimeline', () => ({
     useChatTimeline: () => ({ data: { timeline: { id: 'tl-1', name: 'Test Chat', start_day: 1, start_phase: 'Evening', start_location_label: 'Starting Scene' }, commits: [], forks: [], head_commit_id: null, tip_commit_id: null }, isLoading: false, isError: false, refetch: vi.fn() }),
     useStoryTimeline: () => ({ data: null, isLoading: false, isError: true, refetch: vi.fn() }),
-    useRewindTimeline: () => ({ mutate: vi.fn() }),
+    useRewindTimeline: () => ({ mutate: vi.fn(), isPending: false }),
     useForkChat: () => ({ mutate: vi.fn() }),
     useForkStory: () => ({ mutate: vi.fn() }),
+    useForkHere: () => ({ mutate: vi.fn(), isPending: false }),
+    useScene: () => ({ data: { timeline_id: 'tl-1', play_version: 0 }, isLoading: false, isError: false, refetch: vi.fn() }),
     useTimeJump: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 

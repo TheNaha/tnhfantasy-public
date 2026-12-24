@@ -14,7 +14,7 @@ from sqlmodel import select
 from core.entities import ACTIVE_JOB_STATUSES, Character, Chat, Job, JobStatus, Message
 from infrastructure.db_executor import run_db
 from infrastructure.logging import get_logger
-from services.chat_utils import history_row_limit, resolve_context_tokens as _resolve_context_tokens
+from services.chat_utils import history_at_head, history_row_limit, resolve_context_tokens as _resolve_context_tokens
 
 logger = get_logger("idle_simulation")
 
@@ -135,13 +135,8 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
             if chat.chat_type not in ("chat", "story"):
                 continue
 
-            # The per-chat reads (last message, in-flight check, history)
-            # are sync queries inside the async tick — offloaded as one
-            # unit so the loop doesn't stall per idle chat. `_past`
-            # returns ORM Message objects across the thread boundary
-            # (sequential hand-off: the tick's commit expires them, and
-            # `build_chat_context_async` only reads fields afterwards);
-            # everything else crossing back is plain data.
+            # Last activity and the in-flight check are sync queries inside the
+            # async tick, offloaded together so the loop doesn't stall per chat.
             def _load_chat_inputs(_chat_id=chat.id):
                 _last = session.exec(
                     select(Message).where(Message.chat_id == _chat_id).order_by(Message.created_at.desc()).limit(1)
@@ -159,23 +154,9 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
                     )
                 ).one()
                 _budget = _resolve_context_tokens(chat, session)
-                _past = list(
-                    session.exec(
-                        select(Message)
-                        .where(Message.chat_id == _chat_id)
-                        .order_by(Message.created_at.desc())
-                        .limit(history_row_limit(_budget))
-                    ).all()
-                )
-                _past.reverse()
-                return (
-                    _last.created_at if _last else None,
-                    bool(_busy),
-                    _budget,
-                    _past,
-                )
+                return _last.created_at if _last else None, bool(_busy), _budget
 
-            last_activity_ts, busy, context_budget, past_messages = await run_db(_load_chat_inputs)
+            last_activity_ts, busy, context_budget = await run_db(_load_chat_inputs)
             last_activity = last_activity_ts if last_activity_ts is not None else chat.updated_at
             if last_activity is not None and last_activity.tzinfo is None:
                 last_activity = last_activity.replace(tzinfo=timezone.utc)
@@ -239,19 +220,31 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
             # simulation is a paid generation like any other reply.
             ctx_kwargs["max_context_tokens"] = context_budget
 
+            past_messages = await run_db(
+                lambda: history_at_head(
+                    session,
+                    chat,
+                    branch_id=chat.active_branch_id,
+                    viewer=ctx_kwargs.get("viewer") or "persona",
+                    limit=history_row_limit(context_budget),
+                )
+            )
             system_prompt, context = await build_chat_context_async(
                 past_messages,
                 **ctx_kwargs,
             )
 
-            character_display = characters[0].name if characters else (chat.persona_name or "character")
+            actor_id = ctx_kwargs.get("active_character_id")
+            scoped_characters = ctx_kwargs.get("characters") or []
+            selected_actor = next((c for c in scoped_characters if getattr(c, "id", None) == actor_id), None)
+            character_display = selected_actor.name if selected_actor is not None else "the scene"
             workflow, metadata = build_chat_llm_workflow(
                 messages=[
                     *context,
                     {"role": "user", "content": _IDLE_SIM_TRIGGER.format(character=character_display)},
                 ],
                 chat_id=chat.id,
-                character_id=chat.character_id,
+                character_id=actor_id,
                 # The character card is the first system message in `messages`.
                 model=_idle_sim_model(chat, session),
                 session=session,

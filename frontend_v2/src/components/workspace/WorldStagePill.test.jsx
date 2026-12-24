@@ -22,84 +22,124 @@ vi.mock('react-hot-toast', () => {
     return { default: fn };
 });
 
-describe('WorldStagePill', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-        mockGet.mockImplementation((url) => {
-            if (url.includes('/dashboard')) {
-                return Promise.resolve({
-                    world: { id: 'world-1', name: 'Aedros' },
-                    locations: [
-                        { id: 'loc-1', name: 'Harbor Square' },
-                        { id: 'loc-2', name: 'Old Lighthouse' },
-                    ],
-                    location_edges: [
-                        { source_location_id: 'loc-1', target_location_id: 'loc-2', travel_ticks: 20, terrain: 'road' },
-                    ],
-                });
-            }
-            if (url.includes('/presence')) {
-                return Promise.resolve({
-                    by_location: {
-                        'loc-1': [
-                            { character_id: 'char-1', name: 'Lyra', activity: 'Watching the tide', avatar_path: '/a.png' },
-                        ],
-                    },
-                });
-            }
-            return Promise.resolve({});
-        });
-        mockPost.mockResolvedValue({ ok: true });
-    });
+const SCENE = {
+    timeline_id: 'tl-1',
+    world_id: 'world-1',
+    chat_id: 'chat-1',
+    play_version: 12,
+    calendar: {
+        day_noun: 'Day',
+        hours_per_day: 20,
+        minutes_per_hour: 50,
+        phases: [{ name: 'Dawn', start_tick: 0 }, { name: 'Evening', start_tick: 500 }],
+    },
+    world_clock: { day: 2, tick: 500, time_of_day: 'Evening', location_id: 'loc-1' },
+    location: { id: 'loc-1', name: 'Harbor Square' },
+    weather: 'Light rain',
+    present: [{ id: 'char-1', character_id: 'char-1', name: 'Lyra', role: 'Watching the tide', can_accompany: true }],
+    nearby: [{ id: 'loc-2', name: 'Old Lighthouse', travel_ticks: 20, available: true }],
+};
 
-    it('renders formatted clock & location and opens live travel/time/NPC popover', async () => {
-        const onMentionCharacter = vi.fn();
-
-        // The pill reads dashboard/presence through keyed RQ hooks (restored
-        // 2026-12-14 audit F-2); without a provider useQuery throws.
-        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        render(
-            <QueryClientProvider client={queryClient}>
+function renderPill(props = {}) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    return render(
+        <QueryClientProvider client={queryClient}>
             <MemoryRouter>
                 <WorldStagePill
                     worldId="world-1"
                     worlds={[{ id: 'world-1', name: 'Aedros' }]}
                     timelineId="tl-1"
-                    locationId="loc-1"
-                    locationLabel="Harbor Square"
-                    stateSnapshot={{
-                        weather: 'Light rain',
-                        world_clock: { day: 2, tick: 1080, time_of_day: 'Evening' },
-                    }}
-                    onMentionCharacter={onMentionCharacter}
+                    ownerKind="chat"
+                    ownerId="chat-1"
+                    scene={SCENE}
+                    {...props}
                 />
             </MemoryRouter>
-            </QueryClientProvider>
-        );
+        </QueryClientProvider>,
+    );
+}
+
+describe('WorldStagePill', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockGet.mockImplementation((url) => {
+            if (url.includes('/scene')) return Promise.resolve(SCENE);
+            if (url.includes('/dashboard')) return Promise.resolve({ world: { id: 'world-1', name: 'Aedros', calendar: SCENE.calendar } });
+            return Promise.resolve({});
+        });
+        mockPost.mockResolvedValue({ ok: true, chat_id: 'chat-1', timeline_id: 'tl-1' });
+    });
+
+    it('uses the scene calendar and owner, and advances one hour through pulse', async () => {
+        const onMentionCharacter = vi.fn();
+        const onOwnerChange = vi.fn();
+        renderPill({ onMentionCharacter, onOwnerChange });
 
         const trigger = screen.getByTestId('world-stage-pill');
+        expect(trigger).toHaveTextContent('Day 2');
+        expect(trigger).toHaveTextContent('10:00');
         expect(trigger).toHaveTextContent('Harbor Square');
+        expect(trigger).toHaveAttribute('data-owner-id', 'chat-1');
         fireEvent.click(trigger);
 
-        await waitFor(() => {
-            expect(screen.getByText('Lyra')).toBeInTheDocument();
-        });
+        expect(await screen.findByText('Aedros')).toBeInTheDocument();
+        expect(screen.getByText('Lyra')).toBeInTheDocument();
         expect(screen.getByText('Old Lighthouse')).toBeInTheDocument();
+        expect(screen.queryByTestId('clock-dial')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /apply clock time/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /jump one day/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Bring Lyra' })).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(screen.getByRole('button', { name: /Old Lighthouse/i }));
+        await waitFor(() => expect(mockPost).toHaveBeenCalledWith(
+            '/api/v2/timelines/tl-1/travel',
+            expect.objectContaining({ destination_location_id: 'loc-2', accompany_character_ids: ['char-1'], play_version: 12 }),
+            expect.any(Object),
+        ));
+        await waitFor(() => expect(screen.queryByTestId('world-stage-popover')).not.toBeInTheDocument());
 
-        // Click NPC chip to mention
-        fireEvent.click(screen.getByRole('button', { name: /lyra/i }));
-        expect(onMentionCharacter).toHaveBeenCalledWith(expect.objectContaining({ name: 'Lyra' }));
-
-        // Reopen and trigger +1 Hour time jump
         fireEvent.click(trigger);
-        await waitFor(() => {
-            expect(screen.getByRole('button', { name: /\+1 hour/i })).toBeInTheDocument();
-        });
+        fireEvent.click(screen.getByRole('button', { name: 'Lyra' }));
+        expect(onMentionCharacter).toHaveBeenCalledWith(expect.objectContaining({ character_id: 'char-1', name: 'Lyra' }));
+
+        fireEvent.click(trigger);
         fireEvent.click(screen.getByRole('button', { name: /\+1 hour/i }));
         await waitFor(() => {
             expect(mockPost).toHaveBeenCalledWith(
+                '/api/v2/timelines/tl-1/pulse',
+                expect.objectContaining({ minutes_elapsed: 60, play_version: 12, reason: 'Waited one hour' }),
+                expect.any(Object),
+            );
+            expect(onOwnerChange).toHaveBeenCalledWith({ ok: true, chat_id: 'chat-1', timeline_id: 'tl-1' });
+        });
+    });
+
+    it('uses the scene reachable routes as its sole movement list unless the parent opens the Map', async () => {
+        const onOpenMap = vi.fn();
+        renderPill({ onOpenMap });
+        fireEvent.click(screen.getByTestId('world-stage-pill'));
+        expect(await screen.findByRole('button', { name: 'Open map' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Old Lighthouse/i })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Open map' }));
+        expect(onOpenMap).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps absolute time jumps in Director and uses the actual timeline version', async () => {
+        renderPill({ view: 'director' });
+        fireEvent.click(screen.getByTestId('world-stage-pill'));
+        expect(await screen.findByTestId('clock-dial')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /jump one day/i })).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', { name: /jump one day/i }));
+        await waitFor(() => {
+            expect(mockPost).toHaveBeenCalledWith(
                 '/api/v2/timelines/tl-1/time-jump',
-                expect.objectContaining({ day: 2, tick: 1140 })
+                expect.objectContaining({
+                    day: 3,
+                    tick: 500,
+                    play_version: 12,
+                    phase: null,
+                    location_label: 'Harbor Square',
+                    summary: 'Director time jump to Day 3',
+                }),
             );
         });
     });

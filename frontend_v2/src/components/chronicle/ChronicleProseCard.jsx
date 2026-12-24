@@ -36,6 +36,9 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
     const cutawayCast = Array.isArray(meta.cutaway_character_names) ? meta.cutaway_character_names : [];
     const revisions = Array.isArray(meta.revisions) ? meta.revisions : [];
     const povLabel = meta.prose_pov === 'second_person' ? '2nd person' : '3rd person';
+    // Lived (state-bearing) prose cannot be rewritten in place; only authored
+    // book-only passages accept edits or AI rewrites.
+    const editable = Boolean(meta.book_only || meta.skip_state_update);
 
     const paragraphs = String(msg.content || '')
         .split(/\n{2,}/)
@@ -117,7 +120,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                             <span className="text-[var(--atelier-text-muted)]">{povLabel}</span>
                         </>
                     )}
-                    {revisions.length > 0 && (
+                    {onOpenFocusEditor && revisions.length > 0 && (
                         <button
                             type="button"
                             onClick={() => onOpenFocusEditor?.(msg)}
@@ -131,8 +134,10 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                 </div>
 
                 {/* Hover/tap action strip */}
+                {meta.needs_review && <span className="text-amber-200">Needs review</span>}
+                {meta.book_only && <span className="text-amber-200">Book-only prose</span>}
                 <div className="flex flex-wrap items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/message:opacity-100 focus-within:opacity-100 transition-opacity">
-                    <button
+                    {onOpenFocusEditor && editable && <button
                         type="button"
                         onClick={() => onOpenFocusEditor?.(msg)}
                         className="no-touch-padding inline-flex items-center justify-center gap-1 min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 px-2 py-1.5 sm:py-1 rounded-lg text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] transition-colors cursor-pointer"
@@ -141,8 +146,8 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                     >
                         <Pencil size={12} aria-hidden="true" />
                         <span className="hidden sm:inline">Edit</span>
-                    </button>
-                    {onContinueFromProse && (
+                    </button>}
+                    {onContinueFromProse && !meta.book_only && (
                         <button
                             type="button"
                             onClick={() => onContinueFromProse(msg)}
@@ -154,7 +159,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                             <span className="hidden sm:inline">Continue</span>
                         </button>
                     )}
-                    <button
+                    {onOpenFocusEditor && editable && <><button
                         type="button"
                         disabled={Boolean(busyAction)}
                         onClick={() => handleAiAction('rewrite')}
@@ -183,7 +188,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         aria-label="Summarize prose passage"
                     >
                         {busyAction === 'summarize' ? <Loader2 size={12} className="animate-spin" /> : <AlignLeft size={12} />}
-                    </button>
+                    </button></>}
                     {onIllustrate && (
                         <button
                             type="button"
@@ -206,7 +211,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                             <Volume2 size={12} />
                         </button>
                     )}
-                    <button
+                    {onDelete && <button
                         type="button"
                         onClick={handleDeleteClick}
                         className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-danger)] hover:bg-[color-mix(in_oklch,var(--atelier-danger)_12%,transparent)] cursor-pointer"
@@ -214,7 +219,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         aria-label="Delete prose passage"
                     >
                         <Trash2 size={12} />
-                    </button>
+                    </button>}
                 </div>
             </div>
 

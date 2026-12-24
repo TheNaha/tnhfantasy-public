@@ -43,9 +43,7 @@ async def test_pre_generation_triage_with_custom_agents(session: Session):
             "fate_check_enabled": True,
             "fate_difficulty": "moderate",
         },
-        recent_messages=[
-            {"role": "user", "content": "I need an antidote for this nightshade poison immediately!"}
-        ],
+        recent_messages=[{"role": "user", "content": "I need an antidote for this nightshade poison immediately!"}],
     )
 
     assert triage.workflow_stage == "triage"
@@ -71,33 +69,34 @@ async def test_pre_generation_triage_with_custom_agents(session: Session):
 
 @pytest.mark.asyncio
 async def test_post_generation_audit_and_completion_detection(session: Session):
+    from core.exceptions import ServiceUnavailableError
+    from services.decision_schema import parse_director_result
+
     service = DecisionService(session)
 
     # Incomplete prose (ends on a dangling conjunction / preposition)
     incomplete_text = "The castle gates creaked open, revealing a shadowed figure who whispered into the dark and"
-    audit_inc = await service.evaluate_post_generation_audit(
-        generated_text=incomplete_text,
-        character_name="Elysia",
-        user_name="Player",
-        story_location="Castle Gates",
-        story_time="Midnight",
-        state_snapshot={"completion_policy": "syntax"},
-        recent_messages=[],
-    )
-    assert audit_inc.workflow_stage == "audit"
+    # The audit skips local Laya and fails fast when no worker answers.
+    with pytest.raises(ServiceUnavailableError):
+        await service.evaluate_post_generation_audit(
+            generated_text=incomplete_text,
+            character_name="Elysia",
+            user_name="Player",
+            story_location="Castle Gates",
+            story_time="Midnight",
+            state_snapshot={"completion_policy": "syntax"},
+            recent_messages=[],
+        )
+
+    # Completion detection with the syntax policy is a pure function of the tail.
+    audit_inc = parse_director_result({}, state_snapshot={"completion_policy": "syntax"}, context_text=incomplete_text)
     assert audit_inc.is_complete is False
 
     # Complete prose
-    complete_text = "The castle gates creaked open, revealing a shadowed figure who whispered into the dark. 'Welcome home.'"
-    audit_comp = await service.evaluate_post_generation_audit(
-        generated_text=complete_text,
-        character_name="Elysia",
-        user_name="Player",
-        story_location="Castle Gates",
-        story_time="Midnight",
-        state_snapshot={"completion_policy": "syntax"},
-        recent_messages=[],
+    complete_text = (
+        "The castle gates creaked open, revealing a shadowed figure who whispered into the dark. 'Welcome home.'"
     )
+    audit_comp = parse_director_result({}, state_snapshot={"completion_policy": "syntax"}, context_text=complete_text)
     assert audit_comp.is_complete is True
 
 
@@ -175,7 +174,14 @@ def test_updater_service_scoped_16_gates(session: Session):
         chat_id=chat.id,
         character_id=char.id,
         raw_text=raw_json,
-        triggered_gates=["gate_character_mood", "gate_scene_tone", "gate_weather_change", "gate_physical_condition", "gate_quests_and_goals", "gate_inventory_or_items"],
+        triggered_gates=[
+            "gate_character_mood",
+            "gate_scene_tone",
+            "gate_weather_change",
+            "gate_physical_condition",
+            "gate_quests_and_goals",
+            "gate_inventory_or_items",
+        ],
     )
     assert res["applied"] is True
     updated_snap = res["state_snapshot"]
@@ -185,4 +191,3 @@ def test_updater_service_scoped_16_gates(session: Session):
     assert updated_snap["physical_condition"] == "Scratched forearm, winded"
     assert "Silver Dagger" in updated_snap["inventory"]
     assert len(updated_snap["quests_and_goals"]) == 2
-

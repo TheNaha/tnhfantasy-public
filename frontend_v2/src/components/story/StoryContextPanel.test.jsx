@@ -16,9 +16,11 @@ vi.mock('./StoryOutlinePanel', () => ({ default: () => <div data-testid="outline
 vi.mock('../../hooks/useTimeline', () => ({
     useChatTimeline: () => ({ data: null, isLoading: false, isError: true, refetch: vi.fn() }),
     useStoryTimeline: () => ({ data: { timeline: { id: 'tl-1', name: 'The Tithe', start_day: 1, start_phase: 'Evening', start_location_label: 'Harbor' }, commits: [], forks: [], head_commit_id: null, tip_commit_id: null }, isLoading: false, isError: false, refetch: vi.fn() }),
-    useRewindTimeline: () => ({ mutate: vi.fn() }),
+    useRewindTimeline: () => ({ mutate: vi.fn(), isPending: false }),
     useForkChat: () => ({ mutate: vi.fn() }),
     useForkStory: () => ({ mutate: vi.fn() }),
+    useForkHere: () => ({ mutate: vi.fn(), isPending: false }),
+    useScene: () => ({ data: { timeline_id: 'tl-1', play_version: 0 }, isLoading: false, isError: false, refetch: vi.fn() }),
     useTimeJump: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 

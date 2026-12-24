@@ -38,7 +38,6 @@ import EmptyState from '../components/EmptyState';
 import { QueryErrorState } from '../components/common/QueryState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
-import { useLocations } from '../hooks/useLocations';
 import { useStories } from '../hooks/useStories';
 import { useWorldDashboard, useWorldTimelines } from '../hooks/useWorlds';
 import ModalOverlay from '../components/common/ModalOverlay';
@@ -46,7 +45,9 @@ import InspectorShell from '../components/common/InspectorShell';
 import { assetUrl } from '../utils/assetUrl';
 import { getAvatarUrl } from '../hooks/useWorldVault';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { invalidateVaultAggregates } from '../hooks/useWorldVaultResource';
+import { invalidateTimelineReaders } from '../hooks/useTimeline';
+import DirectorTools from '../components/chat/DirectorTools';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 export default function ChatWorkspace() {
     return (
@@ -61,10 +62,6 @@ function ChatWorkspaceLayout() {
     const [searchParams, setSearchParams] = useSearchParams();
     const location = useLocation();
     const navigate = useNavigate();
-    // Only for the new-chat wizard's Location picker, like the world list it
-    // already takes as a prop. Deliberately not in the ~210-dependency context
-    // memo: nothing in the open chat reads it.
-    const { data: locations = [] } = useLocations();
     const { data: legacyStoriesData = [] } = useStories();
     const legacyStories = useMemo(
         () => (Array.isArray(legacyStoriesData) ? legacyStoriesData : legacyStoriesData?.stories || []),
@@ -78,13 +75,9 @@ function ChatWorkspaceLayout() {
     const [dismissedRecaps, setDismissedRecaps] = useState({});
     const [chapterOutlineOpen, setChapterOutlineOpen] = useState(false);
     const [focusEditorMessage, setFocusEditorMessage] = useState(null);
-    const [composerModeOverride, setComposerModeOverride] = useState(null);
-    const urlComposerMode = searchParams.get('mode') === 'write'
-        ? 'write'
-        : searchParams.get('mode') === 'direct'
-            ? 'direct'
-            : null;
-    const initialComposerMode = composerModeOverride || urlComposerMode;
+    const [ledger, setLedger] = useState(null);
+    const bookScroll = React.useRef(0);
+    const directorReturn = React.useRef(null);
     const wizardInitialMode =
         searchParams.get('mode') === 'write' || location.state?.startMode === 'prose' || location.state?.startMode === 'write'
             ? 'write'
@@ -125,9 +118,9 @@ function ChatWorkspaceLayout() {
         greetingModal = null, setGreetingModal = () => {}, hasCreatedChatRef = { current: false },
         showScenesModal = false, setShowScenesModal = () => {}, sceneTab = 'chat', setSceneTab = () => {}, chatImages = [],
         chatCollection = null, handleSaveImageToCollection = () => {}, collectionsList = [],
-        avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false, setContextCollapsed = () => {},
+        avatarModalSrc = null, setAvatarModalSrc = () => {}, 
         timelineVisible = false, selectChat = () => {}, inspectorTab = 'state', setInspectorTab = () => {},
-        setContextPanelTab = () => {}, openContextTab = () => {},
+        setContextPanelTab = () => {},
         setMessage = () => {}, textareaRef = { current: null },
         queryErrors = {},
     } = context || {};
@@ -192,25 +185,48 @@ function ChatWorkspaceLayout() {
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [setShowNewChatModal]);
 
-    const activeLocationObj = locations.find((l) => l.id === context?.activeChat?.location_id) || null;
-    const parentLocTag = Array.isArray(activeLocationObj?.tags)
-        ? activeLocationObj.tags.find((t) => String(t || '').toLowerCase().startsWith('parent:'))
-        : null;
-    const parentLocationObj = parentLocTag
-        ? locations.find((l) => l.id === String(parentLocTag).split(':')[1]?.trim()) || null
-        : null;
-    const activeWorldObj = (worlds || []).find((w) => w.id === context?.activeChat?.world_id) || null;
-    const { data: activeWorldDashboard } = useWorldDashboard(
-        context?.activeChat?.world_id || null,
-        context?.activeChat?.timeline_id || 'latest',
-    );
-    const rawBackdropPath = activeLocationObj?.image_path || parentLocationObj?.image_path || activeWorldObj?.cover_image_path || null;
-    const activeBackdropUrl = rawBackdropPath
-        ? (rawBackdropPath.startsWith('/static') ? rawBackdropPath : assetUrl(rawBackdropPath))
-        : null;
-    const snap = context?.activeChat?.state_snapshot || {};
-    const liveClock = snap.world_clock || {};
-    const livePhaseLabel = liveClock.time_of_day || context?.activeChat?.story_time || null;
+    const { scene, view, directorOpen, openDirector, closeDirector, setComposerMode, activeChat } = context;
+    const openTools = useCallback((tab = 'world') => {
+        directorReturn.current = document.activeElement;
+        setLedger(null);
+        setBookViewOpen(false);
+        openDirector(tab);
+    }, [openDirector]);
+    const hideTools = useCallback(() => {
+        closeDirector();
+        directorReturn.current?.focus();
+    }, [closeDirector]);
+    useEscapeKey(hideTools, directorOpen);
+    useEffect(() => {
+        setBookViewOpen(false);
+        setChapterOutlineOpen(false);
+        setFocusEditorMessage(null);
+        setLedger(null);
+        setIsStageMode(false);
+    }, [activeChatId, context.activeBranch]);
+    const openLedger = useCallback((tab = 'journal') => {
+        if (directorOpen) closeDirector();
+        setLedger(tab);
+    }, [closeDirector, directorOpen]);
+    const toggleBook = useCallback(() => {
+        if (!bookViewOpen) {
+            bookScroll.current = listContainerRef.current?.scrollTop || 0;
+            if (directorOpen) closeDirector();
+            setLedger(null);
+        } else {
+            requestAnimationFrame(() => {
+                if (listContainerRef.current) listContainerRef.current.scrollTop = bookScroll.current;
+            });
+        }
+        setBookViewOpen(!bookViewOpen);
+    }, [bookViewOpen, closeDirector, directorOpen, listContainerRef]);
+    const activeLocationObj = scene?.location;
+    const activeWorldObj = worlds.find(w => w.id === activeChat?.world_id) || null;
+    const { data: activeWorldDashboard } = useWorldDashboard(directorOpen ? activeChat?.world_id : null, activeChat?.timeline_id);
+    const rawBackdropPath = scene?.location?.image_path || scene?.location?.parent_image_path || scene?.world_image_path;
+    const activeBackdropUrl = rawBackdropPath ? assetUrl(rawBackdropPath) : null;
+    const snap = directorOpen ? activeChat?.state_snapshot || {} : scene || {};
+    const livePhaseLabel = scene?.world_clock?.time_of_day || null;
     const liveWeather = snap.weather || null;
     const liveMood = snap.character_mood || null;
     const liveExpr = snap.character_expression || null;
@@ -261,53 +277,40 @@ function ChatWorkspaceLayout() {
     };
     const discoveredNpcs = Array.isArray(snap.discovered_npcs) ? snap.discovered_npcs : [];
     const sceneExtras = Array.isArray(snap.scene_extras) ? snap.scene_extras : [];
-    const consequenceThreads = Array.isArray(snap.consequence_threads)
-        ? snap.consequence_threads.filter((t) => t?.status !== 'resolved')
-        : [];
+    const consequenceThreads = scene?.threads?.filter(t => t.status !== 'resolved') || [];
     const [portraitFailed, setPortraitFailed] = useState(false);
     const [statusExpanded, setStatusExpanded] = useState(false);
     useEffect(() => { setPortraitFailed(false); }, [linkedCharacter?.id, linkedCharacter?.avatar_path]);
-    const refreshRunData = useCallback(() => {
-        if (activeChatId) {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, activeChatId) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, activeChatId) });
-            queryClient.invalidateQueries({ queryKey: ['chronicle-book', activeChatId] });
-        }
-        if (context?.activeChat?.world_id) {
-            queryClient.invalidateQueries({
-                queryKey: buildQueryKey(QUERY_KEYS.WORLDS, context.activeChat.world_id, 'dashboard'),
-            });
-            queryClient.invalidateQueries({
-                queryKey: buildQueryKey(QUERY_KEYS.WORLDS, context.activeChat.world_id, 'timelines'),
-            });
-        }
-        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
-        invalidateVaultAggregates(queryClient);
-    }, [activeChatId, context?.activeChat?.world_id, queryClient]);
+    const refreshRunData = useCallback(() => invalidateTimelineReaders(queryClient), [queryClient]);
 
     const chapterCount = useMemo(
         () => (Array.isArray(messages) ? messages.filter((m) => m.kind === 'chapter_divider').length : 0),
         [messages]
     );
 
+    const armStallTimer = context.armStallTimer;
     const handleProseJobCreated = useCallback((res) => {
-        if (res?.job_id && activeChatId) {
+        const accepted = res?.chat_id || activeChatId;
+        if (accepted && accepted !== activeChatId) {
+            setLedger(null);
+            selectChat(accepted);
+        }
+        if (res?.job_id && accepted) {
             setStreamingJob(queryClient, res.job_id, {
-                text: '',
-                status: JOB_STATUS.SENT_TO_PROVIDER,
-                chatId: activeChatId,
-                type: 'llm',
+                text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: accepted, type: 'llm',
+                isCutaway: Boolean(res.is_cutaway), authorOnly: Boolean(res.is_cutaway),
             });
+            armStallTimer?.(res.job_id);
         }
         refreshRunData();
-    }, [activeChatId, queryClient, refreshRunData]);
+    }, [activeChatId, armStallTimer, queryClient, refreshRunData, selectChat]);
 
     const handleContinueFromProse = useCallback(async (msg) => {
         if (!activeChatId || !msg) return;
         const meta = msg.message_metadata || {};
         try {
             const res = await chronicleApi.createProse(activeChatId, {
-                mode: 'continue',
+                mode: 'continue', play_version: scene?.play_version,
                 prose_pov: meta.prose_pov || 'third_person',
                 is_cutaway: Boolean(meta.is_cutaway),
                 cutaway_location_id: meta.cutaway_location_id || undefined,
@@ -319,7 +322,7 @@ function ChatWorkspaceLayout() {
         } catch (err) {
             toast.error(err?.message || 'Failed to continue prose');
         }
-    }, [activeChatId, handleProseJobCreated]);
+    }, [activeChatId, handleProseJobCreated, scene?.play_version]);
 
     const handleJumpToMessage = useCallback((msgId) => {
         if (!msgId) return;
@@ -361,9 +364,7 @@ function ChatWorkspaceLayout() {
         }
     };
     const [portraitWidth, setPortraitWidth] = useState(() => readLsNum('tnh_chat_portrait_w', 260, 170, 440));
-    const [portraitCollapsed, setPortraitCollapsed] = useState(() => {
-        try { return localStorage.getItem('tnh_chat_portrait_hidden') === '1'; } catch { return false; }
-    });
+    const [portraitCollapsed, setPortraitCollapsed] = useState(true);
     const [sidebarWidth, setSidebarWidth] = useState(() => readLsNum('tnh_chat_sidebar_w', 288, 220, 440));
     const [inspectorWidth, setInspectorWidth] = useState(() => readLsNum('tnh_chat_inspector_w', 360, 280, 580));
     const [chatWidth, setChatWidth] = useState(() => readLsStr('tnh_chat_col_width', 'standard', ['compact', 'standard', 'wide']));
@@ -443,10 +444,10 @@ function ChatWorkspaceLayout() {
     }, [portraitWidth]);
 
     const chatColumnMaxWidthCls = chatWidth === 'compact'
-        ? 'max-w-3xl'
+        ? 'max-w-[62ch]'
         : chatWidth === 'wide'
             ? 'max-w-none'
-            : 'max-w-4xl';
+            : 'max-w-[76ch]';
 
     return (
         <motion.div 
@@ -497,7 +498,10 @@ function ChatWorkspaceLayout() {
                             focusMode={focusMode}
                             onToggleFocusMode={() => setFocusMode(v => !v)}
                             onMentionCharacter={handleMentionCharacter}
-                            onOpenLedger={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
+                            onOpenLedger={openLedger}
+                            onDirector={openTools}
+                            onOwnerChange={handleProseJobCreated}
+                            onReturnToPlay={() => { if (bookViewOpen) toggleBook(); closeDirector(); setComposerMode('speak'); }}
                             consequenceThreadCount={consequenceThreads.length}
                             nearbyExtraCount={discoveredNpcs.length + sceneExtras.length}
                             portraitCollapsed={portraitCollapsed}
@@ -513,7 +517,7 @@ function ChatWorkspaceLayout() {
                             generatingSceneArt={generatingSceneArt}
                             onGenerateSceneArt={handleGenerateSceneArt}
                             bookViewOpen={bookViewOpen}
-                            onToggleBookView={() => setBookViewOpen((v) => !v)}
+                            onToggleBookView={toggleBook}
                             onOpenChapterOutline={() => setChapterOutlineOpen(true)}
                             chapterCount={chapterCount}
                         />
@@ -521,7 +525,7 @@ function ChatWorkspaceLayout() {
                     )}
 
                     <AnimatePresence>
-                        {!ttsEnabled && !ttsBannerDismissed && (
+                        {directorOpen && !ttsEnabled && !ttsBannerDismissed && (
                             <motion.div
                                 initial={{ opacity: 0, height: 0 }}
                                 animate={{ opacity: 1, height: 'auto' }}
@@ -556,13 +560,13 @@ function ChatWorkspaceLayout() {
                         <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--atelier-canvas)]">
                             <ChronicleBookView
                                 chatId={activeChatId}
-                                onExitBookView={() => setBookViewOpen(false)}
+                                onExitBookView={toggleBook}
                             />
                         </div>
                     ) : (
                     <>
                     <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
-                        {!focusMode && activeChatId && !portraitCollapsed && (isInterfacePrimary || isNarratorPrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
+                        {directorOpen && !focusMode && activeChatId && !portraitCollapsed && (isInterfacePrimary || isNarratorPrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
                             <>
                                 <aside
                                     style={{ width: `${portraitWidth}px` }}
@@ -609,7 +613,7 @@ function ChatWorkspaceLayout() {
                                                     {consequenceThreads.length > 0 && (
                                                         <button
                                                             type="button"
-                                                            onClick={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
+                                                            onClick={() => { openLedger('journal'); }}
                                                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/15 border border-orange-400/30 text-orange-200 text-3xs font-semibold hover:bg-orange-500/25"
                                                         >
                                                             <Flame size={10} /> {consequenceThreads.length} thread{consequenceThreads.length === 1 ? '' : 's'}
@@ -623,7 +627,7 @@ function ChatWorkspaceLayout() {
                                                 )}
                                                 <button
                                                     type="button"
-                                                    onClick={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
+                                                    onClick={() => { openLedger('journal'); }}
                                                     className="w-full mt-1 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-2xs text-cyan-200 font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
                                                 >
                                                     <Clock size={11} /> Open World Ledger
@@ -704,7 +708,9 @@ function ChatWorkspaceLayout() {
                             </>
                         )}
                         <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-16 custom-scrollbar" ref={listContainerRef}>
-                            <div className={clsx(chatColumnMaxWidthCls, "mx-auto h-full transition-[max-width] duration-200")}>
+                            <div className={clsx(chatColumnMaxWidthCls, "mx-auto min-h-full transition-[max-width] duration-200")}>
+                                {context.sceneError && <QueryErrorState noun="scene" error={context.sceneError} onRetry={context.retryScene} />}
+                                {context.sceneLoading && <p role="status" className="py-3 text-sm text-slate-400">Finding this moment…</p>}
                                 {context?.isChatsError ? (
                                     <div className="h-full flex items-center justify-center px-4">
                                         <QueryErrorState
@@ -746,7 +752,8 @@ function ChatWorkspaceLayout() {
                                             <PreviouslyOnCard
                                                 chatId={activeChatId}
                                                 onDismiss={() => setDismissedRecaps((prev) => ({ ...prev, [activeChatId]: true }))}
-                                                onOpenBookView={() => setBookViewOpen(true)}
+                                                view={view}
+                                                onOpenBookView={toggleBook}
                                             />
                                         )}
                                         <MessageTimeline
@@ -765,11 +772,11 @@ function ChatWorkspaceLayout() {
                         <ChatInputContainer
                             {...context}
                             maxWidthCls={chatColumnMaxWidthCls}
-                            onOpenFullSettings={() => openContextTab('generation')}
+                            onOpenFullSettings={() => openTools('gm')}
                             onNarrativeBeatCreated={handleProseJobCreated}
-                            locations={locations}
-                            onChronicleRefresh={refreshRunData}
-                            initialComposerMode={initialComposerMode}
+                            characters={scene?.present || (activeChat?.timeline_id ? [] : characters)}
+                            key={context.draftKey}
+                            onOpenLedger={openLedger}
                         />
                     </div>
                     </>
@@ -777,9 +784,9 @@ function ChatWorkspaceLayout() {
                 </PlayShell>
                 
                 <InspectorShell
-                    open={!focusMode && (!contextCollapsed || timelineVisible || mobileTab === 'context')}
-                    onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
-                    title="Inspector"
+                    open={!focusMode && directorOpen && !bookViewOpen}
+                    onClose={hideTools}
+                    title="Director"
                     width={inspectorWidth}
                     onWidthChange={updateInspectorWidth}
                     tabs={[
@@ -805,23 +812,10 @@ function ChatWorkspaceLayout() {
                 >
                     {{
                         world: activeChatId ? (
-                            <WorldLedgerDrawer
-                                hideSubTabs
-                                activeChat={context?.activeChat}
-                                activeWorld={activeWorldObj}
-                                linkedCharacter={linkedCharacter}
-                                onRefreshRun={refreshRunData}
-                                onUpdateChat={context?.handleChatUpdate}
-                                onOpenBookView={() => setBookViewOpen(true)}
-                                onSwitchToWriteMode={() => {
-                                    setBookViewOpen(false);
-                                    setComposerModeOverride('write');
-                                    setMobileTab('chat');
-                                }}
-                            />
-                        ) : (
-                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its World.</div>
-                        ),
+                            <DirectorTools scene={scene} draft={context.draft} changeDraft={context.changeDraft}
+                                acceptDraft={context.acceptDraft} setComposerMode={setComposerMode} closeDirector={hideTools}
+                                onAccepted={handleProseJobCreated} onExport={context.handleExportToStory} />
+                        ) : null,
                         cast: activeChatId ? (
                             <ChatContextPanel
                                 hideTabs
@@ -857,6 +851,8 @@ function ChatWorkspaceLayout() {
                         ),
                     }}
                 </InspectorShell>
+                {ledger && scene && <WorldLedgerDrawer scene={scene} initialTab={ledger} view={view}
+                    onClose={() => setLedger(null)} onOwnerChange={handleProseJobCreated} />}
             </div>
 
 
@@ -871,7 +867,6 @@ function ChatWorkspaceLayout() {
                         onLaunched={(res) => {
                             if (res?.chat_id) {
                                 const openWrite = res.opening_mode === 'write';
-                                setComposerModeOverride(openWrite ? 'write' : 'speak');
                                 selectChat(res.chat_id);
                                 if (openWrite) {
                                     navigate(`/chat/${res.chat_id}?mode=write`, { replace: true });
@@ -1068,10 +1063,10 @@ function ChatWorkspaceLayout() {
                 tabs={[
                     { id: 'chats', label: 'Chats', icon: MessageSquare, color: 'text-blue-400' },
                     { id: 'chat', label: 'Roleplay', icon: Activity, color: 'text-purple-400' },
-                    { id: 'context', label: 'Context', icon: Settings, color: 'text-amber-400' },
+                    { id: 'context', label: 'Director', icon: Settings, color: 'text-amber-400' },
                 ]}
                 value={mobileTab}
-                onChange={setMobileTab}
+                onChange={tab => { if (tab === 'context') openTools(); else { closeDirector(); setMobileTab(tab); } }}
                 label="Chat workspace navigation"
             />
         </motion.div>

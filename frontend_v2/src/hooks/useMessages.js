@@ -4,12 +4,74 @@ import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { invalidateVaultAggregates } from './useWorldVaultResource';
 
-export const useMessages = (chatId, { limit = 100, offset = 0, branchId = null, search = null, tail = false } = {}, options = {}) => {
+const MESSAGES_ROOT_KEY = buildQueryKey(QUERY_KEYS.MESSAGES);
+const MESSAGE_KEY_LENGTH = 9;
+
+export const messageQueryKey = ({ chatId, limit = 100, offset = 0, branchId = null, search = null, tail = false, view = 'director' } = {}) =>
+    buildQueryKey(QUERY_KEYS.MESSAGES, chatId, limit, offset, branchId ?? 'active', search ?? '', tail ? 'tail' : 'asc', view);
+
+export const matchesMessageQueryScope = (queryKey, { chatId, branchId = null, view = 'director' } = {}) =>
+    Array.isArray(queryKey)
+    && queryKey.length === MESSAGE_KEY_LENGTH
+    && queryKey[0] === MESSAGES_ROOT_KEY[0]
+    && queryKey[1] === MESSAGES_ROOT_KEY[1]
+    && queryKey[2] === chatId
+    && queryKey[5] === (branchId ?? 'active')
+    && queryKey[8] === view;
+
+function cachedMessageQueries(queryClient, chatId) {
+    return queryClient.getQueryCache().findAll({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) });
+}
+
+function messageScopesFor(queryClient, chatId, messageId) {
+    const scopes = new Map();
+    for (const query of cachedMessageQueries(queryClient, chatId)) {
+        const messages = query.state.data;
+        if (!Array.isArray(messages) || !messages.some((message) => message?.id === messageId)) continue;
+        const branchId = query.queryKey[5] === 'active' ? null : query.queryKey[5];
+        const view = query.queryKey[8];
+        if (view) scopes.set(`${branchId ?? ''}\u0000${view}`, { branchId, view });
+    }
+    return [...scopes.values()];
+}
+
+function mutationScopes(queryClient, variables, messageId) {
+    const fromCache = messageId ? messageScopesFor(queryClient, variables.chatId, messageId) : [];
+    return fromCache.length ? fromCache : [{ branchId: variables.branchId ?? null, view: variables.view ?? 'play' }];
+}
+
+function messageQueryPredicate(chatId, scopes) {
+    return ({ queryKey }) => scopes.some((scope) => matchesMessageQueryScope(queryKey, { chatId, ...scope }));
+}
+
+function invalidateMessageScopes(queryClient, chatId, scopes) {
+    if (scopes?.length) {
+        queryClient.invalidateQueries({
+            queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId),
+            predicate: messageQueryPredicate(chatId, scopes),
+        });
+    }
+}
+
+function cancelMessageScopes(queryClient, chatId, scopes) {
+    return scopes?.length
+        ? queryClient.cancelQueries({
+            queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId),
+            predicate: messageQueryPredicate(chatId, scopes),
+        })
+        : Promise.resolve();
+}
+
+function invalidateForMessage(queryClient, variables, messageId) {
+    invalidateMessageScopes(queryClient, variables.chatId, mutationScopes(queryClient, variables, messageId));
+}
+
+export const useMessages = (chatId, { limit = 100, offset = 0, branchId = null, search = null, tail = false, view = 'director' } = {}, options = {}) => {
     return useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId, limit, offset, branchId ?? 'active', search ?? '', tail ? 'tail' : 'asc'),
+        queryKey: messageQueryKey({ chatId, limit, offset, branchId, search, tail, view }),
         queryFn: ({ signal }) => {
             if (!chatId) return [];
-            const params = {};
+            const params = { view };
             if (limit) params.limit = limit;
             if (offset) params.offset = offset;
             if (branchId) params.branch_id = branchId;
@@ -27,22 +89,28 @@ export const useEditMessage = () => {
     return useMutation({
         mutationFn: ({ chatId, msgId, content }) =>
             api.patch(`/api/v2/chats/${chatId}/messages/${msgId}`, { content }),
-        onMutate: async ({ chatId, msgId, content }) => {
-            await queryClient.cancelQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) });
-            const previous = queryClient.getQueriesData({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) });
-            queryClient.setQueriesData({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) }, (old) =>
-                Array.isArray(old) ? old.map((m) => m.id === msgId ? { ...m, content } : m) : old
+        onMutate: async (variables) => {
+            const { chatId, msgId, content } = variables;
+            const scopes = mutationScopes(queryClient, variables, msgId);
+            const queries = cachedMessageQueries(queryClient, chatId).filter((query) =>
+                scopes.some((scope) => matchesMessageQueryScope(query.queryKey, { chatId, ...scope }))
+                && Array.isArray(query.state.data)
+                && query.state.data.some((message) => message?.id === msgId)
+                && !query.queryKey[6]
             );
-            return { previous };
+            await Promise.all(queries.map(({ queryKey }) => queryClient.cancelQueries({ queryKey, exact: true })));
+            const previous = queries.map(({ queryKey }) => [queryKey, queryClient.getQueryData(queryKey)]);
+            previous.forEach(([queryKey]) => queryClient.setQueryData(queryKey, (old) =>
+                Array.isArray(old) ? old.map((message) => message?.id === msgId ? { ...message, content } : message) : old
+            ));
+            return { previous, scopes };
         },
         onError: (error, _vars, context) => {
-            if (context?.previous) {
-                context.previous.forEach(([key, data]) => queryClient.setQueryData(key, data));
-            }
+            context?.previous?.forEach(([key, data]) => queryClient.setQueryData(key, data));
             toast.error(error?.message || 'Failed to edit message');
         },
-        onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+        onSuccess: (_, variables, context) => {
+            invalidateMessageScopes(queryClient, variables.chatId, context?.scopes || mutationScopes(queryClient, variables, variables.msgId));
             invalidateVaultAggregates(queryClient);
         }
     });
@@ -53,31 +121,29 @@ export const useDeleteMessage = () => {
     return useMutation({
         mutationFn: ({ chatId, msgId }) =>
             api.delete(`/api/v2/chats/${chatId}/messages/${msgId}`),
-        onMutate: async ({ chatId, msgId }) => {
-            await queryClient.cancelQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) });
-            const previous = queryClient.getQueriesData({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) });
-            queryClient.setQueriesData({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId) }, (old) =>
-                Array.isArray(old) ? old.filter((m) => m.id !== msgId) : old
+        onMutate: async (variables) => {
+            const { chatId, msgId } = variables;
+            const scopes = mutationScopes(queryClient, variables, msgId);
+            const queries = cachedMessageQueries(queryClient, chatId).filter((query) =>
+                scopes.some((scope) => matchesMessageQueryScope(query.queryKey, { chatId, ...scope }))
+                && Array.isArray(query.state.data)
+                && query.state.data.some((message) => message?.id === msgId)
             );
-            return { previous };
+            await Promise.all(queries.map(({ queryKey }) => queryClient.cancelQueries({ queryKey, exact: true })));
+            const previous = queries.map(({ queryKey }) => [queryKey, queryClient.getQueryData(queryKey)]);
+            previous.forEach(([queryKey]) => queryClient.setQueryData(queryKey, (old) =>
+                Array.isArray(old) ? old.filter((message) => message?.id !== msgId) : old
+            ));
+            return { previous, scopes };
         },
         onError: (error, _vars, context) => {
-            if (context?.previous) {
-                context.previous.forEach(([key, data]) => queryClient.setQueryData(key, data));
-            }
+            context?.previous?.forEach(([key, data]) => queryClient.setQueryData(key, data));
             toast.error(error?.message || 'Failed to delete message');
         },
-        onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+        onSuccess: (_, variables, context) => {
+            invalidateMessageScopes(queryClient, variables.chatId, context?.scopes || mutationScopes(queryClient, variables, variables.msgId));
             invalidateVaultAggregates(queryClient);
-            // `exact: true`: the 3-element chat key prefix-matches the
-            // system-prompt / jobs / images / branches sub-queries, so a plain
-            // invalidation here refetched the whole system-prompt assembly for a
-            // delete that only changes the message list.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.chatId), exact: true });
-            // No second `invalidateVaultAggregates` here: it was already called
-            // a few lines up, and the duplicate issued the four aggregate
-            // refetches twice for one delete.
         }
     });
 };
@@ -88,15 +154,15 @@ export const useRollbackChat = () => {
     return useMutation({
         mutationFn: ({ chatId, messageId }) =>
             api.post(`/api/v2/chats/${chatId}/rollback`, { message_id: messageId }),
-        onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+        onMutate: async (variables) => {
+            const scopes = mutationScopes(queryClient, variables, variables.messageId);
+            await cancelMessageScopes(queryClient, variables.chatId, scopes);
+            return { scopes };
+        },
+        onSuccess: (_, variables, context) => {
+            invalidateMessageScopes(queryClient, variables.chatId, context?.scopes || mutationScopes(queryClient, variables, variables.messageId));
             invalidateVaultAggregates(queryClient);
-            // See useDeleteMessage: exact, so the rollback does not drag the
-            // system-prompt assembly along with it.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.chatId), exact: true });
-            // No second `invalidateVaultAggregates` here: it was already called
-            // a few lines up, and the duplicate issued the four aggregate
-            // refetches twice for one delete.
         }
     });
 };
@@ -110,12 +176,9 @@ export const useRegenerateReply = () => {
                 ...(directive ? { directive } : {}),
             }),
         onSuccess: (_, variables) => {
-            // See useDeleteMessage: a regenerate only changes this chat, and
-            // the bare root key would refetch the system-prompt assembly (and
-            // every other cached chat's) on every click.
             if (variables?.chatId) {
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.chatId), exact: true });
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+                invalidateForMessage(queryClient, variables, variables.messageId);
                 invalidateVaultAggregates(queryClient);
             }
         }
@@ -129,7 +192,7 @@ export const useImpersonateMessage = () => {
             api.post(`/api/v2/chats/${chatId}/impersonate`, { hint: hint || '' }),
         onSuccess: (_, variables) => {
             if (variables?.chatId) {
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+                invalidateForMessage(queryClient, variables);
                 invalidateVaultAggregates(queryClient);
             }
         },
@@ -142,7 +205,7 @@ export const usePinMessage = () => {
         mutationFn: ({ chatId, msgId, pinned }) =>
             api.patch(`/api/v2/chats/${chatId}/messages/${msgId}/pin`, { pinned }),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+            invalidateForMessage(queryClient, variables, variables.msgId);
             invalidateVaultAggregates(queryClient);
         },
     });
@@ -154,7 +217,7 @@ export const useSwipeMessage = () => {
         mutationFn: ({ chatId, msgId, direction, index }) =>
             api.post(`/api/v2/chats/${chatId}/messages/${msgId}/swipe`, { direction, index }),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+            invalidateForMessage(queryClient, variables, variables.msgId);
             invalidateVaultAggregates(queryClient);
         },
     });
@@ -168,7 +231,7 @@ export const useGenerateSwipe = () => {
                 ...(directive ? { directive } : {}),
             }),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+            invalidateForMessage(queryClient, variables, variables.msgId);
             invalidateVaultAggregates(queryClient);
         },
     });
@@ -183,7 +246,7 @@ export const useNarrateMessage = () => {
                 ...(language ? { language } : {})
             }),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, variables.chatId) });
+            invalidateForMessage(queryClient, variables, variables.msgId);
             invalidateVaultAggregates(queryClient);
         },
     });

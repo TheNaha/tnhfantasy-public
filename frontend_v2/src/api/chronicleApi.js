@@ -1,8 +1,8 @@
 import { api } from './client';
 
 export const chronicleApi = {
-    createProse: (chatId, payload) =>
-        api.post(`/api/v2/chats/${chatId}/prose`, payload),
+    createProse: (chatId, payload, idempotencyKey = crypto.randomUUID()) =>
+        api.post(`/api/v2/chats/${chatId}/prose`, payload, { idempotencyKey }),
 
     updateProse: (chatId, messageId, payload) =>
         api.put(`/api/v2/chats/${chatId}/messages/${messageId}/prose`, payload),

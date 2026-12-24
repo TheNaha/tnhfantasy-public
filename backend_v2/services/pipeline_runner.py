@@ -36,6 +36,17 @@ _STAGES_BY_ID: dict[str, PipelineStage] = {s.id: s for s in PIPELINE_STAGES}
 USER_STAGE = "user"
 
 
+def _halt_if_origin_stale(ctx: dict[str, Any]) -> bool:
+    """Stop a bound stage walk rather than silently adopting a newer head."""
+    from services.play_guard import origin_is_current
+
+    if origin_is_current(ctx.get("session"), ctx.get("play_origin")):
+        return False
+    ctx["halt"] = True
+    ctx["halt_reason"] = "superseded"
+    return True
+
+
 def stage(key: str) -> PipelineStage:
     """Look up a stage by id."""
     try:
@@ -65,12 +76,22 @@ def resolve_executor(key: str) -> Callable[[dict[str, Any]], Awaitable[Any]] | N
 
 
 async def run_stage(key: str, ctx: dict[str, Any]) -> Any:
-    """Run one stage and record its result in the context."""
+    """Run one stage only while its captured play origin still owns the head."""
+    if _halt_if_origin_stale(ctx):
+        return None
     executor = resolve_executor(key)
     if executor is None:
         return None
-    result = await executor(ctx)
+    try:
+        result = await executor(ctx)
+    except Exception:
+        if key == "audit":
+            # A missing audit is not a negative decision. Let the post-turn
+            # caller use its durable-memory fallback and keep chaining inline.
+            ctx["audit_failed"] = True
+        raise
     ctx[f"result:{key}"] = result
+    _halt_if_origin_stale(ctx)
     return result
 
 

@@ -2094,6 +2094,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add nullable share_token column and index on chats for Unified Chronicle public Book Reader links.",
             apply_fn=_migration_140_chat_share_token,
         ),
+        MigrationStep(
+            version="141_living_worlds",
+            description="Separate play position from background work; version catalog additions and scope evidence.",
+            apply_fn=_migration_141_living_worlds,
+        ),
     ]
 
 
@@ -7472,10 +7477,7 @@ def _migration_135_embedding_spaces_episodes_and_overseer(conn) -> bool:
         )
     )
     conn.execute(
-        text(
-            "CREATE INDEX IF NOT EXISTS idx_embedding_vector_space_type "
-            "ON embedding_vectors (space_id, entity_type)"
-        )
+        text("CREATE INDEX IF NOT EXISTS idx_embedding_vector_space_type ON embedding_vectors (space_id, entity_type)")
     )
     conn.execute(
         text(
@@ -7616,10 +7618,7 @@ def _migration_137_living_world_v2_entities_and_runs(conn) -> bool:
         if "presence_kind" in cols and "schedule" in cols:
             empty_arr = "'[]'::jsonb" if is_pg else "'[]'"
             conn.execute(
-                text(
-                    f"UPDATE characters SET schedule = {empty_arr} "
-                    "WHERE presence_kind IN ('place', 'setting')"
-                )
+                text(f"UPDATE characters SET schedule = {empty_arr} WHERE presence_kind IN ('place', 'setting')")
             )
             conn.execute(
                 text(
@@ -7776,10 +7775,7 @@ def _migration_138_commit_scoped_memory_lore_episodes(conn) -> bool:
     if "lorebook_entries" in table_names:
         try:
             rows = conn.execute(
-                text(
-                    "SELECT id, tags FROM lorebook_entries "
-                    "WHERE timeline_id IS NULL AND tags IS NOT NULL"
-                )
+                text("SELECT id, tags FROM lorebook_entries WHERE timeline_id IS NULL AND tags IS NOT NULL")
             ).fetchall()
             import json as _json
 
@@ -7840,3 +7836,30 @@ def _migration_140_chat_share_token(conn) -> bool:
     except Exception as exc:
         logger.warning("migration_140_index_skipped", error=str(exc))
     return applied
+
+
+def _migration_141_living_worlds(conn) -> bool:
+    from core.entities import WorldEnrichment
+
+    tables = set(inspect(conn).get_table_names())
+    pg = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if pg else "JSON"
+    additions = {
+        "timelines": {
+            "last_played_at": "TIMESTAMPTZ" if pg else "TIMESTAMP",
+            "play_version": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "timeline_commits": {"world_events": json_type},
+        "timeline_episodes": {"audience": json_type},
+    }
+    for table, fields in additions.items():
+        if table not in tables:
+            continue
+        columns = _get_table_columns(conn, table)
+        for field, kind in fields.items():
+            if field not in columns:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {field} {kind}"))
+    if "worlds" in tables:
+        WorldEnrichment.__table__.create(conn, checkfirst=True)
+    # Record the step on fresh installations too (create_all already supplied the columns).
+    return "worlds" in tables and additions.keys() <= tables

@@ -10,9 +10,10 @@ import random
 import re
 from datetime import datetime, timezone
 
-from sqlmodel import Session
+from sqlalchemy import and_, or_
+from sqlmodel import Session, select
 
-from core.entities import Message, MessageRole
+from core.entities import Chat, Message, MessageRole, TimelineCommit
 
 logger = logging.getLogger("chat_utils")
 
@@ -411,7 +412,9 @@ def link_embedded_lorebook(active_lorebook_ids: list[str] | None, character) -> 
     return merged
 
 
-def insert_world_state_marker(session: Session, chat_id: str, changed: dict) -> None:
+def insert_world_state_marker(
+    session: Session, chat_id: str, changed: dict, *, branch_id: str | None = None, commit: bool = True
+) -> None:
     """Insert a UI-only world-state divider marker message after a time/location change.
 
     Supports 'time', 'location', 'expression', and 'expression_avatar' keys.
@@ -422,8 +425,8 @@ def insert_world_state_marker(session: Session, chat_id: str, changed: dict) -> 
         parts.append(f"Location: {changed['location']}")
     if changed.get("time"):
         parts.append(f"Time: {changed['time']}")
-    if changed.get("location_id"):
-        parts.append(f"Linked Location: {changed['location_id']}")
+    if changed.get("location_id") and not changed.get("location"):
+        parts.append("Location linked")
     if changed.get("expression"):
         parts.append(f"Expression: {changed['expression']}")
     if not parts:
@@ -432,12 +435,14 @@ def insert_world_state_marker(session: Session, chat_id: str, changed: dict) -> 
         chat_id=chat_id,
         role=MessageRole.SYSTEM,
         content="\n".join(parts),
-        message_metadata={"source": "world_state", **changed},
+        branch_id=branch_id,
+        message_metadata={"source": "world_state", **changed, "audience": ["persona"]},
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
     session.add(marker)
-    session.commit()
+    if commit:
+        session.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +481,9 @@ def strip_reasoning_leak(text: str | None) -> str | None:
             cleaned = _after_close
     # Handle unclosed leading <think> block by dropping up to the last closing tag or keeping post-preamble
     if re.match(r"^\s*<(think|thinking|reasoning)>", cleaned, flags=re.IGNORECASE):
-        cleaned = re.sub(r"^\s*<(think|thinking|reasoning)>[\s\S]*?(?:\n\s*\n|$)", "", cleaned, count=1, flags=re.IGNORECASE)
+        cleaned = re.sub(
+            r"^\s*<(think|thinking|reasoning)>[\s\S]*?(?:\n\s*\n|$)", "", cleaned, count=1, flags=re.IGNORECASE
+        )
     # Strip classic untagged reasoning preamble (e.g., "Let me continue the narrative from where we are...")
     paragraphs = re.split(r"\n\s*\n", cleaned.strip())
     if len(paragraphs) > 1:
@@ -557,6 +564,390 @@ def filter_messages_for_timeline_head(messages: list[Message]) -> list[Message]:
         return messages
     kept = [m for m in ordered if getattr(m, "id", None) not in erased_ids]
     return list(reversed(kept)) if is_reversed else kept
+
+
+_HISTORY_KEYSET_CHUNK = 256
+
+
+def _history_datetime(value: datetime) -> datetime:
+    """Normalize SQLite's naive datetimes and PostgreSQL's aware ones for ordering."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _history_bound_clause(bound: tuple[datetime, str | None] | None):
+    if bound is None:
+        return None
+    timestamp, message_id = bound
+    if message_id is None:
+        return Message.created_at <= timestamp
+    return or_(Message.created_at < timestamp, and_(Message.created_at == timestamp, Message.id <= message_id))
+
+
+def _history_after_clause(cursor: tuple[datetime, str], *, newest_first: bool):
+    timestamp, message_id = cursor
+    comparison = Message.created_at < timestamp if newest_first else Message.created_at > timestamp
+    tie = Message.id < message_id if newest_first else Message.id > message_id
+    return or_(comparison, and_(Message.created_at == timestamp, tie))
+
+
+def _history_position(message: Message) -> tuple[datetime, str]:
+    return _history_datetime(message.created_at), message.id
+
+
+def _history_commit_path(session: Session, timeline, anchor: TimelineCommit | None) -> list[TimelineCommit]:
+    """Follow first parents without loading unrelated commits from abandoned futures."""
+    if timeline is None or anchor is None or anchor.timeline_id != timeline.id:
+        return []
+    path = []
+    seen: set[str] = set()
+    current = anchor
+    while current is not None and current.id not in seen and current.timeline_id == timeline.id:
+        seen.add(current.id)
+        path.append(current)
+        parents = current.parent_commit_ids or []
+        current = session.get(TimelineCommit, parents[0]) if parents else None
+    path.reverse()
+    return path
+
+
+def _history_rewind_spans(
+    session: Session, chat: Chat, thread, bound
+) -> list[tuple[datetime, str | None, tuple[datetime, str]]]:
+    """Read rewind metadata across the whole bounded thread before paging content."""
+    spans = []
+    cursor: tuple[datetime, str] | None = None
+    while True:
+        stmt = select(Message.id, Message.created_at, Message.message_metadata).where(
+            Message.chat_id == chat.id,
+            thread,
+        )
+        bound_clause = _history_bound_clause(bound)
+        if bound_clause is not None:
+            stmt = stmt.where(bound_clause)
+        if cursor is not None:
+            stmt = stmt.where(_history_after_clause(cursor, newest_first=False))
+        rows = session.exec(stmt.order_by(Message.created_at, Message.id).limit(_HISTORY_KEYSET_CHUNK)).all()
+        if not rows:
+            break
+        for message_id, created_at, metadata in rows:
+            cursor = (_history_datetime(created_at), message_id)
+            rewind = metadata.get("timeline_rewind") if isinstance(metadata, dict) else None
+            if not isinstance(rewind, dict):
+                continue
+
+            target_id = rewind.get("target_message_id")
+            target_time = None
+            if isinstance(target_id, str) and target_id:
+                target_row = session.exec(
+                    select(Message.created_at).where(
+                        Message.chat_id == chat.id,
+                        Message.id == target_id,
+                        thread,
+                    )
+                ).first()
+                if target_row is not None:
+                    target_time = _history_datetime(target_row)
+                    lower_id = target_id
+                else:
+                    lower_id = None
+            else:
+                lower_id = None
+
+            if target_time is None:
+                raw_time = rewind.get("target_created_at")
+                if isinstance(raw_time, str) and raw_time.strip():
+                    try:
+                        target_time = _history_datetime(datetime.fromisoformat(raw_time.replace("Z", "+00:00")))
+                    except ValueError:
+                        target_time = None
+            if target_time is not None:
+                spans.append((target_time, lower_id, (_history_datetime(created_at), message_id)))
+    return spans
+
+
+def _history_genesis_opening(session: Session, chat: Chat, thread):
+    """Find the selected opening for a genesis whose commit lacks its message pointer."""
+    cursor: tuple[datetime, str] | None = None
+    while True:
+        stmt = select(Message.id, Message.created_at, Message.message_metadata).where(
+            Message.chat_id == chat.id,
+            thread,
+        )
+        if cursor is not None:
+            stmt = stmt.where(_history_after_clause(cursor, newest_first=False))
+        rows = session.exec(stmt.order_by(Message.created_at, Message.id).limit(_HISTORY_KEYSET_CHUNK)).all()
+        if not rows:
+            return None
+        for message_id, created_at, metadata in rows:
+            cursor = (_history_datetime(created_at), message_id)
+            if isinstance(metadata, dict) and metadata.get("opening") is True:
+                return message_id, cursor
+        if len(rows) < _HISTORY_KEYSET_CHUNK:
+            return None
+
+
+def _history_is_erased(message: Message, spans) -> bool:
+    metadata = message.message_metadata if isinstance(message.message_metadata, dict) else {}
+    if isinstance(metadata.get("timeline_rewind"), dict):
+        return False
+    position = _history_position(message)
+    timestamp = position[0]
+    for target_time, target_id, marker_position in spans:
+        if position >= marker_position:
+            continue
+        if target_id is not None:
+            if position > (target_time, target_id):
+                return True
+        elif timestamp > target_time:
+            return True
+    return False
+
+
+def _history_anchor(session: Session, chat: Chat, timeline, at, thread):
+    """Return (commit, inclusive message/time bound, explicitly included message id)."""
+    from services import timeline_service
+
+    anchor_commit = None
+    anchor_message = None
+    explicit_message = None
+    bound = None
+
+    if isinstance(at, tuple) and len(at) == 2 and isinstance(at[0], TimelineCommit):
+        anchor_commit, anchor_message = at
+        if anchor_message is not None:
+            if anchor_message.chat_id != chat.id:
+                return None, None, None
+            explicit_message = anchor_message.id
+    elif isinstance(at, TimelineCommit):
+        anchor_commit = at
+    elif isinstance(at, Message):
+        if at.chat_id != chat.id:
+            return None, None, None
+        anchor_message = at
+        explicit_message = at.id
+        if timeline is not None:
+            if at.role != MessageRole.USER:
+                anchor_commit = session.exec(
+                    select(TimelineCommit)
+                    .where(TimelineCommit.timeline_id == timeline.id, TimelineCommit.message_id == at.id)
+                    .order_by(TimelineCommit.seq.desc())
+                    .limit(1)
+                ).first()
+                if anchor_commit is None:
+                    anchor_commit = timeline_service.head_commit(session, timeline)
+            else:
+                reply_commit = session.exec(
+                    select(TimelineCommit)
+                    .join(Message, TimelineCommit.message_id == Message.id)
+                    .where(TimelineCommit.timeline_id == timeline.id, Message.parent_id == at.id, thread)
+                    .order_by(TimelineCommit.seq.asc())
+                    .limit(1)
+                ).first()
+                parent_ids = reply_commit.parent_commit_ids if reply_commit is not None else []
+                anchor_commit = session.get(TimelineCommit, parent_ids[0]) if parent_ids else None
+                if anchor_commit is None:
+                    anchor_commit = timeline_service.head_commit(session, timeline)
+    elif isinstance(at, datetime):
+        bound = (_history_datetime(at), None)
+    elif at is not None:
+        return None, None, None
+    else:
+        anchor_commit = timeline_service.head_commit(session, timeline) if timeline is not None else None
+
+    if anchor_message is not None:
+        bound = _history_position(anchor_message)
+    if anchor_commit is not None:
+        if timeline is None or anchor_commit.timeline_id != timeline.id:
+            return None, None, None
+        if anchor_message is None and anchor_commit.message_id:
+            candidate = session.get(Message, anchor_commit.message_id)
+            if candidate is not None and candidate.chat_id == chat.id:
+                anchor_message = candidate
+        if anchor_message is not None:
+            bound = _history_position(anchor_message)
+        else:
+            bound = (_history_datetime(anchor_commit.created_at), None)
+    elif bound is None and at is None:
+        # Without a commit anchor, the latest row on this thread is its head.
+        latest = session.exec(
+            select(Message.created_at, Message.id)
+            .where(Message.chat_id == chat.id, thread)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        ).first()
+        if latest is not None:
+            bound = (_history_datetime(latest[0]), latest[1])
+
+    return anchor_commit, bound, explicit_message
+
+
+def history_at_head(
+    session: Session,
+    chat: Chat,
+    *,
+    branch_id: str | None,
+    viewer: str,
+    limit: int,
+    offset: int = 0,
+    tail: bool = True,
+    q: str | None = None,
+    at: TimelineCommit | Message | datetime | tuple[TimelineCommit, Message | None] | None = None,
+) -> list[Message]:
+    """Return a bounded, chronological view of one branch at a lived anchor.
+
+    ``branch_id=None`` follows the chat's active branch. ``at`` may select a
+    commit, message, timestamp, or ``(commit, message)`` for the pre-reply
+    message anchor used by forks. ``tail=True`` skips ``offset`` visible/search
+    matches from the end; either direction returns oldest-to-newest rows.
+    Audience and discarded-future filtering happen before q and pagination.
+    """
+    if limit <= 0 or offset < 0:
+        return []
+
+    from infrastructure.repositories.message_repo import resolve_effective_branch, thread_scope
+    from services import timeline_service
+    from services.world_knowledge import allows, message_audience
+
+    timeline = timeline_service.timeline_for_chat(session, chat)
+    effective_branch = resolve_effective_branch(session, chat.id, branch_id)
+    thread = thread_scope(effective_branch)
+    anchor_message = at[1] if isinstance(at, tuple) and len(at) == 2 else at if isinstance(at, Message) else None
+    if anchor_message is not None and anchor_message.branch_id != effective_branch:
+        return []
+    anchor_commit, bound, explicit_message_id = _history_anchor(session, chat, timeline, at, thread)
+    if at is not None and anchor_commit is None and bound is None:
+        return []
+    if anchor_commit is not None and (timeline is None or anchor_commit.timeline_id != timeline.id):
+        return []
+
+    if at is None and timeline is not None:
+        live_head = timeline_service.head_commit(session, timeline)
+        live_tip = timeline_service.tip_commit(session, timeline)
+        if live_head is None or live_tip is None or live_head.id == live_tip.id:
+            latest = session.exec(
+                select(Message.created_at, Message.id)
+                .where(Message.chat_id == chat.id, thread)
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(1)
+            ).first()
+            if latest is not None:
+                bound = (_history_datetime(latest[0]), latest[1])
+
+    path = _history_commit_path(session, timeline, anchor_commit)
+    reachable_commit_ids = {commit.id for commit in path}
+    reachable_message_ids = {commit.message_id for commit in path if commit.message_id}
+    reachable_parent_ids: set[str] = set()
+    reachable_bound: tuple[datetime, str] | None = None
+    source_ids = list(reachable_message_ids)
+    for start in range(0, len(source_ids), _HISTORY_KEYSET_CHUNK):
+        batch = source_ids[start : start + _HISTORY_KEYSET_CHUNK]
+        source_rows = session.exec(
+            select(Message.id, Message.parent_id, Message.created_at).where(
+                Message.chat_id == chat.id, thread, Message.id.in_(batch)
+            )
+        ).all()
+        for message_id, parent_id, created_at in source_rows:
+            position = (_history_datetime(created_at), message_id)
+            if reachable_bound is None or position > reachable_bound:
+                reachable_bound = position
+            if parent_id:
+                reachable_parent_ids.add(parent_id)
+
+    parent_ids = list(reachable_parent_ids)
+    for start in range(0, len(parent_ids), _HISTORY_KEYSET_CHUNK):
+        batch = parent_ids[start : start + _HISTORY_KEYSET_CHUNK]
+        for message_id, created_at in session.exec(
+            select(Message.id, Message.created_at).where(Message.chat_id == chat.id, thread, Message.id.in_(batch))
+        ).all():
+            position = (_history_datetime(created_at), message_id)
+            if reachable_bound is None or position > reachable_bound:
+                reachable_bound = position
+
+    opening_id = None
+    opening_position = None
+    if (
+        anchor_commit is not None
+        and anchor_commit.seq == 1
+        and not (anchor_commit.parent_commit_ids or [])
+        and not anchor_commit.message_id
+    ):
+        opening = _history_genesis_opening(session, chat, thread)
+        if opening is not None:
+            opening_id, opening_position = opening
+
+    query_bound = bound
+    for position in (reachable_bound, opening_position):
+        if position is not None and (query_bound is None or position > query_bound):
+            query_bound = position
+    spans = _history_rewind_spans(session, chat, thread, bound)
+    search = q.casefold() if isinstance(q, str) and q else None
+    newest_first = bool(tail)
+    cursor: tuple[datetime, str] | None = None
+    results: list[Message] = []
+    skipped = 0
+
+    while len(results) < limit:
+        stmt = select(Message).where(Message.chat_id == chat.id, thread)
+        bound_clause = _history_bound_clause(query_bound)
+        if bound_clause is not None:
+            stmt = stmt.where(bound_clause)
+        if cursor is not None:
+            stmt = stmt.where(_history_after_clause(cursor, newest_first=newest_first))
+        ordering = (Message.created_at.desc(), Message.id.desc()) if newest_first else (Message.created_at, Message.id)
+        batch = session.exec(stmt.order_by(*ordering).limit(_HISTORY_KEYSET_CHUNK)).all()
+        if not batch:
+            break
+
+        message_ids = [message.id for message in batch]
+        recorded_ids: set[str] = set()
+        if path and message_ids:
+            recorded_ids.update(
+                session.exec(
+                    select(TimelineCommit.message_id).where(
+                        TimelineCommit.timeline_id == timeline.id,
+                        TimelineCommit.message_id.in_(message_ids),
+                    )
+                ).all()
+            )
+
+        for message in batch:
+            cursor = _history_position(message)
+            metadata = message.message_metadata if isinstance(message.message_metadata, dict) else {}
+            is_path_message = (
+                message.id in reachable_message_ids or message.id in reachable_parent_ids or message.id == opening_id
+            )
+            is_explicit_message = message.id == explicit_message_id
+            in_anchor = bound is None or cursor <= bound
+            if not in_anchor and not is_path_message and not is_explicit_message:
+                continue
+            if _history_is_erased(message, spans) and not is_path_message and not is_explicit_message:
+                continue
+            jump = metadata.get("timeline_time_jump")
+            rewind = metadata.get("timeline_rewind")
+            linked_id = jump.get("commit_id") if isinstance(jump, dict) else None
+            if linked_id is None and isinstance(rewind, dict):
+                linked_id = rewind.get("to_commit_id")
+            if isinstance(linked_id, str) and linked_id not in reachable_commit_ids:
+                continue
+            if path and not is_path_message and not is_explicit_message and message.id in recorded_ids:
+                continue
+            if viewer != "director" and not allows(message_audience(message), viewer):
+                continue
+            if search is not None and search not in (message.content or "").casefold():
+                continue
+            if skipped < offset:
+                skipped += 1
+                continue
+            results.append(message)
+            if len(results) >= limit:
+                break
+
+        if len(batch) < _HISTORY_KEYSET_CHUNK:
+            break
+
+    if newest_first:
+        results.reverse()
+    return results
 
 
 def extract_first_text(job_data: dict) -> str | None:

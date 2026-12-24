@@ -29,8 +29,10 @@ from core.entities import (
 )
 
 
-def _seed_chat(session, with_image: bool = False):
+def _seed_chat(session, with_image: bool = False, *, night=False):
     world = World(name="Verdant Reach")
+    if night:
+        world.calendar = {"phases": [{"name": "Dawn", "start_tick": 0}, {"name": "Night", "start_tick": 1200}]}
     session.add(world)
     session.commit()
     session.refresh(world)
@@ -53,7 +55,16 @@ def _seed_chat(session, with_image: bool = False):
     session.refresh(chat)
     from services import timeline_service as _ts
 
-    _ts.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name=chat.name)
+    _ts.create_timeline(
+        session,
+        world_id=world.id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+        start_day=3 if night else 1,
+        start_tick=1200 if night else None,
+        initial_snapshot={"world_clock": {"day": 3, "tick": 1200, "time_of_day": "Night"}} if night else None,
+    )
     session.commit()
     session.refresh(chat)
 
@@ -143,10 +154,8 @@ class TestRunWorldTick:
             return None, "heuristic"
 
         monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
-        world, character, chat = _seed_chat(session)
+        world, character, chat = _seed_chat(session, night=True)
         session.add(Location(name="North Road", world_id=world.id))
-        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
-        session.add(chat)
         session.commit()
 
         result = await svc.run_world_tick(
@@ -205,10 +214,7 @@ class TestRunWorldTick:
             return None, "heuristic"
 
         monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
-        world, _character, chat = _seed_chat(session)
-        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
-        session.add(chat)
-        session.commit()
+        world, _character, chat = _seed_chat(session, night=True)
 
         await svc.run_world_tick(session, world_id=world.id, active_chat_id=chat.id)
         session.expire_all()
@@ -231,10 +237,7 @@ class TestRunWorldTick:
             return None, "heuristic"
 
         monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
-        world, _character, chat = _seed_chat(session)
-        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
-        session.add(chat)
-        session.commit()
+        world, _character, chat = _seed_chat(session, night=True)
 
         timeline = _ts.timeline_for_chat(session, chat)
         assert timeline is not None
@@ -302,10 +305,7 @@ class TestRunWorldTick:
             return None, "heuristic"
 
         monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
-        world, _character, chat = _seed_chat(session)
-        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
-        session.add(chat)
-        session.commit()
+        world, _character, chat = _seed_chat(session, night=True)
 
         timeline = _ts.timeline_for_chat(session, chat)
         assert timeline is not None
@@ -350,16 +350,8 @@ class TestRunWorldTick:
         assert fork_timeline.forked_from_commit_id == tick_commit.id
 
     @pytest.mark.asyncio
-    async def test_tick_survives_append_collision_and_persists_clock(self, session, monkeypatch):
-        """A seq collision on the tick's commit append must not 500 the tick
-        NOR roll back the tick's snapshot/clock writes.
-
-        `append_commit` computes head.seq + 1 under a unique constraint; a
-        concurrent writer can claim that seq first. The append runs in a
-        savepoint so only the commit is lost — this pins that the chat's
-        advanced clock still reaches the DB (the expiry semantics matter:
-        a plain rollback would discard it too).
-        """
+    async def test_tick_collision_cannot_publish_an_owner_only_clock(self, session, monkeypatch):
+        """An owner may not move ahead of the moment that failed to persist."""
         from services import timeline_service as _ts
         from services import world_onboarding_service as svc
 
@@ -367,10 +359,7 @@ class TestRunWorldTick:
             return None, "heuristic"
 
         monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
-        world, _character, chat = _seed_chat(session)
-        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
-        session.add(chat)
-        session.commit()
+        world, _character, chat = _seed_chat(session, night=True)
 
         real_append = _ts.append_commit
 
@@ -382,19 +371,13 @@ class TestRunWorldTick:
             raise RuntimeError("duplicate key value violates unique constraint")
 
         monkeypatch.setattr(_ts, "append_commit", _colliding_append)
-
-        result = await svc.run_world_tick(
-            session,
-            world_id=world.id,
-            time_advance_label="+1 Day",
-            active_chat_id=chat.id,
-        )
-
-        assert result["timeline_commit_id"] is None
+        chat_id, world_id = chat.id, world.id
+        with pytest.raises(RuntimeError, match="duplicate key"):
+            await svc.run_world_tick(session, world_id=world_id, time_advance_label="+1 Day", active_chat_id=chat_id)
         session.expire_all()
-        refreshed = session.get(Chat, chat.id)
-        assert refreshed.state_snapshot["world_clock"]["day"] == 4
-        assert refreshed.state_snapshot["world_clock"]["time_of_day"] == "Night"
+        refreshed = session.get(Chat, chat_id)
+        assert refreshed.state_snapshot["world_clock"]["day"] == 3
+        assert _ts.timeline_for_chat(session, refreshed).play_version == 0
         # The colliding row never landed either.
         from sqlmodel import select as _select
 

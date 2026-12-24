@@ -23,6 +23,7 @@ import services.world_integration_service as wis
 from infrastructure import database as infra_database
 from services.model_availability_service import AvailabilityResult
 
+
 # The handlers open their own Session via get_session_context(); point the
 # underlying engine at the test engine so all DB operations use in-memory SQLite.
 @pytest.fixture
@@ -44,6 +45,7 @@ def _seed_chat_with_character(session: Session) -> tuple[str, str]:
 
 
 # ── _first_text ─────────────────────────────────────────────────────────────
+
 
 def test_first_text_prefers_outputs_content():
     job_data = {
@@ -69,6 +71,7 @@ def test_first_text_empty_returns_none():
 
 
 # ── _handle_chat_image ──────────────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_handle_chat_image_creates_message_and_collection(session, wired_engine):
@@ -129,6 +132,7 @@ async def test_handle_chat_image_missing_parts_is_noop(session, wired_engine):
 
 # ── _handle_story_image ─────────────────────────────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_handle_story_image_appends_to_chapter(session, wired_engine):
     story = Story(title="T")
@@ -164,6 +168,7 @@ async def test_handle_story_image_missing_chapter_is_noop(session, wired_engine)
 
 
 # ── _handle_story_illustrate ────────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_handle_story_illustrate_enqueues_image_job(session, wired_engine, monkeypatch):
@@ -250,6 +255,7 @@ async def test_handle_story_illustrate_no_checkpoint_is_noop(session, wired_engi
 
 # ── _handle_chat_reply (message persistence on JOB_COMPLETED) ───────────────
 
+
 @pytest.mark.asyncio
 async def test_handle_chat_reply_persists_assistant_message(session, wired_engine):
     chat_id, _ = _seed_chat_with_character(session)
@@ -262,9 +268,7 @@ async def test_handle_chat_reply_persists_assistant_message(session, wired_engin
     await wis._handle_chat_reply(job_data)
 
     with Session(wired_engine) as check:
-        msgs = check.exec(
-            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)
-        ).all()
+        msgs = check.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)).all()
         assert len(msgs) == 1
         assert msgs[0].role == MessageRole.CHAR
         assert msgs[0].content == "Hello back!"
@@ -323,9 +327,11 @@ async def test_handle_chat_reply_missing_chat_is_noop(session, wired_engine):
 
 # ── _handle_impersonation ────────────────────────────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_handle_impersonation_inserts_user_message_and_enqueues_reply(session, wired_engine, monkeypatch):
     from sqlmodel import select
+
     char = Character(name="Aria")
     session.add(char)
     session.commit()
@@ -377,6 +383,7 @@ async def test_handle_impersonation_noop_no_text(session, wired_engine):
 
 # ── _handle_narrator ─────────────────────────────────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_handle_narrator_inserts_system_message(session, wired_engine):
     char = Character(name="Aria")
@@ -419,6 +426,7 @@ async def test_handle_narrator_noop_no_content(session, wired_engine):
 
 
 # ── _handle_scene_prompt ─────────────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_handle_scene_prompt_enqueues_image_job(session, wired_engine, monkeypatch):
@@ -474,6 +482,7 @@ async def test_handle_scene_prompt_noop_no_chat(session, wired_engine):
 
 # ── _handle_story_parse ──────────────────────────────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_handle_story_parse_creates_characters_and_lorebooks(session, wired_engine):
     story = Story(title="Parsed Story")
@@ -484,9 +493,11 @@ async def test_handle_story_parse_creates_characters_and_lorebooks(session, wire
     job_data = {
         "id": "parse-job-1",
         "metadata": {"story_id": story.id},
-        "outputs": [{
-            "content": '{"characters": [{"name": "Alice", "description": "Brave", "personality": "Bold"}, {"name": "Bob", "description": "Clever", "personality": "Witty"}], "locations": [{"name": "The Shire", "description": "A peaceful valley"}], "lorebooks": [{"name": "Ancient Lore", "description": "Old secrets"}]}'
-        }],
+        "outputs": [
+            {
+                "content": '{"characters": [{"name": "Alice", "description": "Brave", "personality": "Bold"}, {"name": "Bob", "description": "Clever", "personality": "Witty"}], "locations": [{"name": "The Shire", "description": "A peaceful valley"}], "lorebooks": [{"name": "Ancient Lore", "description": "Old secrets"}]}'
+            }
+        ],
     }
     await wis._handle_story_parse(job_data)
 
@@ -519,10 +530,12 @@ async def test_handle_story_parse_invalid_json_noop(session, wired_engine):
     session.commit()
     session.refresh(story)
 
-    await wis._handle_story_parse({
-        "metadata": {"story_id": story.id},
-        "outputs": [{"content": "not json at all"}],
-    })
+    await wis._handle_story_parse(
+        {
+            "metadata": {"story_id": story.id},
+            "outputs": [{"content": "not json at all"}],
+        }
+    )
     with Session(wired_engine) as check:
         assert check.exec(select(Character)).all() == []
         assert check.exec(select(Lorebook)).all() == []
@@ -530,10 +543,12 @@ async def test_handle_story_parse_invalid_json_noop(session, wired_engine):
 
 @pytest.mark.asyncio
 async def test_handle_story_parse_missing_story_noop(session, wired_engine):
-    await wis._handle_story_parse({
-        "metadata": {"story_id": "nonexistent"},
-        "outputs": [{"content": '{"characters": [], "locations": [], "lorebooks": []}'}],
-    })
+    await wis._handle_story_parse(
+        {
+            "metadata": {"story_id": "nonexistent"},
+            "outputs": [{"content": '{"characters": [], "locations": [], "lorebooks": []}'}],
+        }
+    )
 
 
 @pytest.mark.asyncio
@@ -543,10 +558,12 @@ async def test_handle_story_parse_empty_arrays_noop(session, wired_engine):
     session.commit()
     session.refresh(story)
 
-    await wis._handle_story_parse({
-        "metadata": {"story_id": story.id},
-        "outputs": [{"content": '{"characters": [], "locations": [], "lorebooks": []}'}],
-    })
+    await wis._handle_story_parse(
+        {
+            "metadata": {"story_id": story.id},
+            "outputs": [{"content": '{"characters": [], "locations": [], "lorebooks": []}'}],
+        }
+    )
     with Session(wired_engine) as check:
         assert check.exec(select(Character)).all() == []
         assert check.exec(select(Lorebook)).all() == []
@@ -559,15 +576,18 @@ async def test_handle_story_parse_skips_missing_name(session, wired_engine):
     session.commit()
     session.refresh(story)
 
-    await wis._handle_story_parse({
-        "metadata": {"story_id": story.id},
-        "outputs": [{"content": '{"characters": [{"description": "no name"}], "locations": [], "lorebooks": []}'}],
-    })
+    await wis._handle_story_parse(
+        {
+            "metadata": {"story_id": story.id},
+            "outputs": [{"content": '{"characters": [{"description": "no name"}], "locations": [], "lorebooks": []}'}],
+        }
+    )
     with Session(wired_engine) as check:
         assert check.exec(select(Character)).all() == []
 
 
 # ── _handle_chat_tts ─────────────────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_handle_chat_tts_attaches_audio_path(session, wired_engine):
@@ -584,11 +604,13 @@ async def test_handle_chat_tts_attaches_audio_path(session, wired_engine):
     session.commit()
     session.refresh(msg)
 
-    await wis._handle_chat_tts({
-        "id": "tts-job-1",
-        "metadata": {"chat_id": chat.id, "message_id": msg.id},
-        "outputs": [{"relative_path": "2026/08/11/audio.mp3"}],
-    })
+    await wis._handle_chat_tts(
+        {
+            "id": "tts-job-1",
+            "metadata": {"chat_id": chat.id, "message_id": msg.id},
+            "outputs": [{"relative_path": "2026/08/11/audio.mp3"}],
+        }
+    )
 
     with Session(wired_engine) as check:
         updated = check.get(Message, msg.id)
@@ -606,10 +628,12 @@ async def test_handle_chat_tts_noop_missing_msg(session, wired_engine):
     session.commit()
     session.refresh(chat)
 
-    await wis._handle_chat_tts({
-        "metadata": {"chat_id": chat.id, "message_id": "nonexistent"},
-        "outputs": [{"relative_path": "audio.mp3"}],
-    })
+    await wis._handle_chat_tts(
+        {
+            "metadata": {"chat_id": chat.id, "message_id": "nonexistent"},
+            "outputs": [{"relative_path": "audio.mp3"}],
+        }
+    )
     # No crash, no messages
     with Session(wired_engine) as check:
         msgs = check.exec(select(Message).where(Message.chat_id == chat.id)).all()
@@ -622,6 +646,7 @@ async def test_handle_chat_tts_noop_no_audio(session, wired_engine):
 
 
 # ── _handle_chat_reply (swipe alternate path) ────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_handle_chat_reply_swipe_appends_alternate(session, wired_engine):
@@ -643,15 +668,17 @@ async def test_handle_chat_reply_swipe_appends_alternate(session, wired_engine):
     session.commit()
     session.refresh(msg)
 
-    await wis._handle_chat_reply({
-        "id": "swipe-job-1",
-        "metadata": {
-            "chat_id": chat.id,
-            "is_swipe": True,
-            "target_message_id": msg.id,
-        },
-        "outputs": [{"content": "Alternate reply"}],
-    })
+    await wis._handle_chat_reply(
+        {
+            "id": "swipe-job-1",
+            "metadata": {
+                "chat_id": chat.id,
+                "is_swipe": True,
+                "target_message_id": msg.id,
+            },
+            "outputs": [{"content": "Alternate reply"}],
+        }
+    )
 
     with Session(wired_engine) as check:
         updated = check.get(Message, msg.id)
@@ -663,9 +690,7 @@ async def test_handle_chat_reply_swipe_appends_alternate(session, wired_engine):
 
 
 @pytest.mark.asyncio
-async def test_handle_chat_reply_swipe_appends_alternate_exactly_once(
-    session, wired_engine
-):
+async def test_handle_chat_reply_swipe_appends_alternate_exactly_once(session, wired_engine):
     """One swipe job appends ONE alternate, not two.
 
     `_write_chat_reply` used to be the small dispatcher in front of
@@ -693,15 +718,17 @@ async def test_handle_chat_reply_swipe_appends_alternate_exactly_once(
     session.commit()
     session.refresh(msg)
 
-    await wis._handle_chat_reply({
-        "id": "swipe-job-1",
-        "metadata": {
-            "chat_id": chat.id,
-            "is_swipe": True,
-            "target_message_id": msg.id,
-        },
-        "outputs": [{"content": "Alternate reply"}],
-    })
+    await wis._handle_chat_reply(
+        {
+            "id": "swipe-job-1",
+            "metadata": {
+                "chat_id": chat.id,
+                "is_swipe": True,
+                "target_message_id": msg.id,
+            },
+            "outputs": [{"content": "Alternate reply"}],
+        }
+    )
 
     with Session(wired_engine) as check:
         updated = check.get(Message, msg.id)
@@ -726,16 +753,18 @@ async def test_handle_chat_image_carries_branch_and_character(session, wired_eng
     chat_id, character_id = _seed_chat_with_character(session)
     outputs = [{"relative_path": "2026/08/11/scene_0.png"}]
 
-    await wis._handle_chat_image({
-        "id": "chat-img-job-1",
-        "metadata": {
-            "chat_id": chat_id,
-            "character_id": character_id,
-            "branch_id": "branch-abc",
-            "source": "chat_image",
-        },
-        "outputs": outputs,
-    })
+    await wis._handle_chat_image(
+        {
+            "id": "chat-img-job-1",
+            "metadata": {
+                "chat_id": chat_id,
+                "character_id": character_id,
+                "branch_id": "branch-abc",
+                "source": "chat_image",
+            },
+            "outputs": outputs,
+        }
+    )
 
     with Session(wired_engine) as check:
         msgs = check.exec(select(Message).where(Message.chat_id == chat_id)).all()
@@ -745,6 +774,7 @@ async def test_handle_chat_image_carries_branch_and_character(session, wired_eng
 
 
 # ── helper ───────────────────────────────────────────────────────────────────
+
 
 def _add_msg(session: Session, chat: Chat, role: MessageRole, content: str) -> Message:
     msg = Message(role=role, content=content, chat_id=chat.id)
@@ -777,19 +807,18 @@ async def test_handle_chat_image_writes_every_output_in_one_transaction(session,
     # No collection exists for this character, so the only commit in the handler
     # is the transcript batch.
     with patch.object(Session, "commit", counting_commit):
-        await wis._handle_chat_image({
-            "id": "job-batch",
-            "metadata": {"chat_id": chat_id, "source": "scene_illustrate"},
-            "outputs": outputs,
-        })
+        await wis._handle_chat_image(
+            {
+                "id": "job-batch",
+                "metadata": {"chat_id": chat_id, "source": "scene_illustrate"},
+                "outputs": outputs,
+            }
+        )
 
     assert commits == 1, f"4 images cost {commits} transactions; they are one unit"
 
     with Session(wired_engine) as check:
-        paths = {
-            m.image_path
-            for m in check.exec(select(Message).where(Message.chat_id == chat_id)).all()
-        }
+        paths = {m.image_path for m in check.exec(select(Message).where(Message.chat_id == chat_id)).all()}
     assert paths == {o["relative_path"] for o in outputs}
 
 
@@ -818,19 +847,18 @@ async def test_handle_chat_image_one_bad_row_keeps_the_others(session, wired_eng
         return real_add(self, instance)
 
     with patch.object(Session, "add", failing_add):
-        await wis._handle_chat_image({
-            "id": "job-partial",
-            "metadata": {"chat_id": chat_id, "source": "scene_illustrate"},
-            "outputs": [{"relative_path": p} for p in paths],
-        })
+        await wis._handle_chat_image(
+            {
+                "id": "job-partial",
+                "metadata": {"chat_id": chat_id, "source": "scene_illustrate"},
+                "outputs": [{"relative_path": p} for p in paths],
+            }
+        )
 
     assert seen == [paths[2]], "the bad row must be the one that failed"
 
     with Session(wired_engine) as check:
-        stored = {
-            m.image_path
-            for m in check.exec(select(Message).where(Message.chat_id == chat_id)).all()
-        }
+        stored = {m.image_path for m in check.exec(select(Message).where(Message.chat_id == chat_id)).all()}
     # add_all() stages all four and one flush runs them as a unit, so a failure
     # is all-or-nothing. What matters is that a failure never yields a
     # *partial* transcript: either every output is in the chat, or the handler
@@ -860,11 +888,13 @@ async def test_handle_chat_image_leaves_the_session_usable_after_a_failed_insert
         return real_add(self, instance)
 
     with patch.object(Session, "add", failing_add):
-        await wis._handle_chat_image({
-            "id": "job-fail",
-            "metadata": {"chat_id": chat_id, "source": "scene_illustrate"},
-            "outputs": [{"relative_path": path}],
-        })
+        await wis._handle_chat_image(
+            {
+                "id": "job-fail",
+                "metadata": {"chat_id": chat_id, "source": "scene_illustrate"},
+                "outputs": [{"relative_path": path}],
+            }
+        )
 
     with Session(wired_engine) as check:
         assert check.exec(select(Message)).all() == []
@@ -991,6 +1021,7 @@ def test_a_suggest_reply_is_not_a_reconcilable_artefact():
 
 # ── Continuation merge (one beat, one bubble) ───────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_continuation_appends_to_parent_bubble(session, wired_engine):
     chat_id, char_id = _seed_chat_with_character(session)
@@ -1035,11 +1066,13 @@ async def test_continuation_appends_to_parent_bubble(session, wired_engine):
 async def test_continuation_without_parent_is_a_no_op(session, wired_engine):
     chat_id, _ = _seed_chat_with_character(session)
 
-    await wis._handle_chat_reply({
-        "id": "job-cont-orphan",
-        "metadata": {"chat_id": chat_id, "continuation_of_job_id": "job-gone"},
-        "outputs": [{"role": "assistant", "content": "orphaned tail."}],
-    })
+    await wis._handle_chat_reply(
+        {
+            "id": "job-cont-orphan",
+            "metadata": {"chat_id": chat_id, "continuation_of_job_id": "job-gone"},
+            "outputs": [{"role": "assistant", "content": "orphaned tail."}],
+        }
+    )
 
     with Session(wired_engine) as check:
         assert check.exec(select(Message).where(Message.chat_id == chat_id)).all() == []
@@ -1065,11 +1098,13 @@ async def test_continuation_extends_the_active_swipe_alternate(session, wired_en
     session.refresh(parent)
     parent_id = parent.id
 
-    await wis._handle_chat_reply({
-        "id": "job-cont-swipe",
-        "metadata": {"chat_id": chat_id, "continuation_of_job_id": "job-parent"},
-        "outputs": [{"role": "assistant", "content": " off."}],
-    })
+    await wis._handle_chat_reply(
+        {
+            "id": "job-cont-swipe",
+            "metadata": {"chat_id": chat_id, "continuation_of_job_id": "job-parent"},
+            "outputs": [{"role": "assistant", "content": " off."}],
+        }
+    )
 
     with Session(wired_engine) as check:
         row = check.get(Message, parent_id)
@@ -1082,9 +1117,7 @@ async def test_continuation_extends_the_active_swipe_alternate(session, wired_en
 
 
 @pytest.mark.asyncio
-async def test_character_expression_is_stored_from_a_completed_panel_job(
-    session, wired_engine, tmp_path, monkeypatch
-):
+async def test_character_expression_is_stored_from_a_completed_panel_job(session, wired_engine, tmp_path, monkeypatch):
     """Expression Studio's images became gallery pictures and nothing else.
 
     The generate endpoint enqueues one image job per emotion with
@@ -1095,9 +1128,7 @@ async def test_character_expression_is_stored_from_a_completed_panel_job(
     import config as app_config
 
     monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
-    monkeypatch.setattr(
-        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
-    )
+    monkeypatch.setattr(app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False)
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "happy.png").write_bytes(b"png-bytes")
 
@@ -1106,34 +1137,30 @@ async def test_character_expression_is_stored_from_a_completed_panel_job(
     session.commit()
     session.refresh(char)
 
-    await wis._handle_character_expression({
-        "id": "expr-job-1",
-        "metadata": {
-            "source": "character_expression_generate",
-            "character_id": char.id,
-            "emotion": "happy",
-        },
-        "outputs": [{"relative_path": "out/happy.png"}],
-    })
+    await wis._handle_character_expression(
+        {
+            "id": "expr-job-1",
+            "metadata": {
+                "source": "character_expression_generate",
+                "character_id": char.id,
+                "emotion": "happy",
+            },
+            "outputs": [{"relative_path": "out/happy.png"}],
+        }
+    )
 
     with Session(wired_engine) as check:
         updated = check.get(Character, char.id)
-        assert updated.expressions["happy"] == (
-            f"{tmp_path / 'avatars'}/{char.id}/expressions/happy.png"
-        )
+        assert updated.expressions["happy"] == (f"{tmp_path / 'avatars'}/{char.id}/expressions/happy.png")
         assert (tmp_path / "avatars" / char.id / "expressions" / "happy.png").read_bytes() == b"png-bytes"
 
 
 @pytest.mark.asyncio
-async def test_character_expression_replay_is_idempotent(
-    session, wired_engine, tmp_path, monkeypatch
-):
+async def test_character_expression_replay_is_idempotent(session, wired_engine, tmp_path, monkeypatch):
     import config as app_config
 
     monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
-    monkeypatch.setattr(
-        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
-    )
+    monkeypatch.setattr(app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False)
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "sad.png").write_bytes(b"one")
 
@@ -1158,9 +1185,7 @@ async def test_character_expression_replay_is_idempotent(
     with Session(wired_engine) as check:
         updated = check.get(Character, char.id)
         assert list(updated.expressions) == ["sad"]
-    assert (
-        tmp_path / "avatars" / char.id / "expressions" / "sad.png"
-    ).read_bytes() == b"two"
+    assert (tmp_path / "avatars" / char.id / "expressions" / "sad.png").read_bytes() == b"two"
 
 
 def test_an_expression_job_resolves_to_the_expression_event():
@@ -1173,18 +1198,14 @@ def test_an_expression_job_resolves_to_the_expression_event():
     }
     assert artifact_event_type(metadata, "u1/main/2026/11/28/x.png") == "character_expression"
     # Without the emotion there is nothing to set, so it stays unclassified.
-    assert artifact_event_type(
-        {"source": "character_expression_generate", "character_id": "char-1"}, "x.png"
-    ) is None
+    assert artifact_event_type({"source": "character_expression_generate", "character_id": "char-1"}, "x.png") is None
 
 
 # ── _handle_voice_design ────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_a_partial_voice_design_result_does_not_copy_voice_a_to_voice_b(
-    session, wired_engine
-):
+async def test_a_partial_voice_design_result_does_not_copy_voice_a_to_voice_b(session, wired_engine):
     """Fewer audio files than requested specs must leave the rest preview-less.
 
     The fallback used to give specs 2..N `output_paths[0]`, so previewing "Voice
@@ -1192,22 +1213,21 @@ async def test_a_partial_voice_design_result_does_not_copy_voice_a_to_voice_b(
     """
     from core.entities import VoiceModel
 
-    await wis._handle_voice_design({
-        "id": "design-1",
-        "metadata": {
-            "voices": [
-                {"name": "Narrator A"},
-                {"name": "Narrator B"},
-            ]
-        },
-        "outputs": [{"relative_path": "audio/voice_a.wav"}],
-    })
+    await wis._handle_voice_design(
+        {
+            "id": "design-1",
+            "metadata": {
+                "voices": [
+                    {"name": "Narrator A"},
+                    {"name": "Narrator B"},
+                ]
+            },
+            "outputs": [{"relative_path": "audio/voice_a.wav"}],
+        }
+    )
 
     with Session(wired_engine) as check:
-        rows = {
-            row.name: row
-            for row in check.exec(select(VoiceModel).where(VoiceModel.source == "design")).all()
-        }
+        rows = {row.name: row for row in check.exec(select(VoiceModel).where(VoiceModel.source == "design")).all()}
 
     assert rows["Narrator A"].preview_path == "audio/voice_a.wav"
     assert rows["Narrator B"].preview_path is None
@@ -1227,9 +1247,7 @@ async def test_character_expression_is_dispatchable_with_the_precompletion_sessi
     from services.world_integration_service import _EVENT_DISPATCH
 
     monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
-    monkeypatch.setattr(
-        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
-    )
+    monkeypatch.setattr(app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False)
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "calm.png").write_bytes(b"png")
 
@@ -1276,9 +1294,7 @@ def test_every_precompletion_type_accepts_the_caller_session():
 
 
 @pytest.mark.asyncio
-async def test_character_expression_copy_failure_does_not_fail_the_job(
-    session, wired_engine, tmp_path, monkeypatch
-):
+async def test_character_expression_copy_failure_does_not_fail_the_job(session, wired_engine, tmp_path, monkeypatch):
     """The copy runs PRE-completion, so an OSError must not escape the handler.
 
     `finalize_persisted_job_outputs` calls this handler before marking the job
@@ -1289,9 +1305,7 @@ async def test_character_expression_copy_failure_does_not_fail_the_job(
     import services.world_integration_service as wis_module
 
     monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
-    monkeypatch.setattr(
-        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
-    )
+    monkeypatch.setattr(app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False)
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "x.png").write_bytes(b"png")
 
@@ -1306,15 +1320,382 @@ async def test_character_expression_copy_failure_does_not_fail_the_job(
     monkeypatch.setattr(wis_module, "_install_expression", _explode)
 
     # Must return, not raise.
-    await wis._handle_character_expression({
-        "id": "expr-job-4",
-        "metadata": {
-            "source": "character_expression_generate",
-            "character_id": char.id,
-            "emotion": "happy",
-        },
-        "outputs": [{"relative_path": "out/x.png"}],
-    })
+    await wis._handle_character_expression(
+        {
+            "id": "expr-job-4",
+            "metadata": {
+                "source": "character_expression_generate",
+                "character_id": char.id,
+                "emotion": "happy",
+            },
+            "outputs": [{"relative_path": "out/x.png"}],
+        }
+    )
 
     with Session(wired_engine) as check:
         assert not (check.get(Character, char.id).expressions or {})
+
+
+def _seed_chat_with_timeline(session: Session):
+    from core.entities import World
+    from services import timeline_service
+
+    world = World(name="Writer origin world")
+    session.add(world)
+    session.commit()
+    session.refresh(world)
+    char = Character(name="Origin speaker")
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+    snapshot = {
+        "world_clock": {
+            "day": 1,
+            "tick": 0,
+            "time_of_day": "Dawn",
+            "location": "Starting Scene",
+            "location_id": None,
+        },
+        "scene_character_ids": [],
+        "inventory": [],
+    }
+    chat = Chat(name="Bound writer chat", character_id=char.id, world_id=world.id, state_snapshot=snapshot)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    timeline = timeline_service.create_timeline(
+        session,
+        world_id=world.id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+        initial_snapshot=snapshot,
+    )
+    session.commit()
+    session.refresh(chat)
+    session.refresh(timeline)
+    return chat, timeline
+
+
+def _seed_story_with_timeline(session: Session):
+    from core.entities import World
+    from services import timeline_service
+
+    world = World(name="Writer origin story world")
+    session.add(world)
+    session.commit()
+    session.refresh(world)
+    snapshot = {
+        "world_clock": {
+            "day": 1,
+            "tick": 0,
+            "time_of_day": "Dawn",
+            "location": "Starting Scene",
+            "location_id": None,
+        },
+        "scene_character_ids": [],
+    }
+    story = Story(title="Bound writer story", world_id=world.id, state_snapshot=snapshot)
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+    chapter = StoryChapter(
+        story_id=story.id,
+        chapter_number=1,
+        title="First chapter",
+        content="",
+        beats=[],
+    )
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    timeline = timeline_service.create_timeline(
+        session,
+        world_id=world.id,
+        kind="story",
+        story_id=story.id,
+        name=story.title,
+        initial_snapshot={
+            "memory": story.memory,
+            "chapter_id": chapter.id,
+            "beat_id": None,
+            "state_snapshot": snapshot,
+        },
+    )
+    session.commit()
+    session.refresh(story)
+    session.refresh(timeline)
+    return story, chapter, timeline
+
+
+def _make_origin_stale(session: Session, timeline) -> None:
+    timeline.play_version += 1
+    session.add(timeline)
+    session.commit()
+    session.refresh(timeline)
+
+
+@pytest.mark.asyncio
+async def test_stale_reply_delivery_is_rejected_before_any_message_or_commit(session, wired_engine):
+    from core.entities import TimelineCommit
+    from core.exceptions import WorldConflict
+    from services.play_guard import capture_origin
+
+    chat, timeline = _seed_chat_with_timeline(session)
+    origin = capture_origin(session, chat)
+    _make_origin_stale(session, timeline)
+    payload = {
+        "id": "job-stale-writer-reply",
+        "metadata": {"chat_id": chat.id, "play_origin": origin},
+        "outputs": [{"content": "This superseded reply must stay private."}],
+    }
+
+    with pytest.raises(WorldConflict):
+        await wis._handle_chat_reply(payload, session)
+
+    assert payload["metadata"]["world_disposition"] == "superseded"
+    assert session.exec(select(Message).where(Message.chat_id == chat.id)).all() == []
+    commits = session.exec(select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id)).all()
+    assert len(commits) == 1
+    session.refresh(timeline)
+    assert timeline.last_played_at is None
+
+
+@pytest.mark.asyncio
+async def test_stale_story_continuation_is_rejected_before_chapter_or_beat_write(session, wired_engine):
+    from core.entities import TimelineCommit
+    from core.exceptions import WorldConflict
+    from services.play_guard import capture_origin
+
+    story, chapter, timeline = _seed_story_with_timeline(session)
+    origin = capture_origin(session, story)
+    _make_origin_stale(session, timeline)
+    payload = {
+        "id": "job-stale-writer-story",
+        "metadata": {"story_id": story.id, "chapter_id": chapter.id, "play_origin": origin},
+        "workflow": {"type": "story_continue", "story_id": story.id, "chapter_id": chapter.id},
+        "outputs": [{"content": "This superseded chapter beat must not appear."}],
+    }
+
+    with pytest.raises(WorldConflict):
+        await wis._handle_story_continue(payload, session)
+
+    assert payload["metadata"]["world_disposition"] == "superseded"
+    session.expire_all()
+    saved_chapter = session.get(StoryChapter, chapter.id)
+    assert saved_chapter.beats == []
+    commits = session.exec(select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id)).all()
+    assert len(commits) == 1
+    session.refresh(timeline)
+    assert timeline.last_played_at is None
+
+
+@pytest.mark.asyncio
+async def test_story_recovery_marks_stale_continuation_superseded_without_writing_a_beat(session, wired_engine):
+    from core.entities import JobStatus
+    from services.play_guard import capture_origin
+
+    story, chapter, timeline = _seed_story_with_timeline(session)
+    origin = capture_origin(session, story)
+    job_id = "job-recovery-stale-story-writer"
+    output = [{"role": "assistant", "content": "This stale beat must stay private."}]
+    session.add(
+        Job(
+            id=job_id,
+            task_type="llm",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "story_continue", "story_id": story.id, "chapter_id": chapter.id},
+            metadata_={
+                "type": "story_continue",
+                "story_id": story.id,
+                "chapter_id": chapter.id,
+                "play_origin": origin,
+            },
+            outputs=output,
+        )
+    )
+    session.commit()
+    _make_origin_stale(session, timeline)
+
+    result = await wis.reconcile_unpersisted_chat_replies()
+
+    assert result["found"] == 1
+    assert result["repaired"] == []
+    assert result["failed"] == []
+    session.expire_all()
+    saved_job = session.get(Job, job_id)
+    assert saved_job.metadata_["world_disposition"] == "superseded"
+    assert saved_job.outputs == output
+    assert session.get(StoryChapter, chapter.id).beats == []
+    assert wis.find_lost_chat_artifacts(session) == []
+    session.refresh(timeline)
+    assert timeline.last_played_at is None
+
+
+@pytest.mark.asyncio
+async def test_story_continue_replay_keeps_one_origin_bound_beat(session, wired_engine):
+    from core.entities import JobStatus, TimelineCommit
+    from services.play_guard import capture_origin
+
+    story, chapter, timeline = _seed_story_with_timeline(session)
+    origin = capture_origin(session, story)
+    job_id = "job-bound-writer-story"
+    output = [{"role": "assistant", "content": "One chapter continuation."}]
+    session.add(
+        Job(
+            id=job_id,
+            task_type="llm",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "story_continue", "story_id": story.id, "chapter_id": chapter.id},
+            metadata_={
+                "type": "story_continue",
+                "story_id": story.id,
+                "chapter_id": chapter.id,
+                "play_origin": origin,
+            },
+            outputs=output,
+        )
+    )
+    session.commit()
+    payload = {
+        "id": job_id,
+        "metadata": {"story_id": story.id, "chapter_id": chapter.id, "play_origin": origin},
+        "workflow": {"type": "story_continue", "story_id": story.id, "chapter_id": chapter.id},
+        "outputs": output,
+    }
+
+    await wis._handle_story_continue(payload, session)
+    await wis._handle_story_continue(payload)
+
+    session.expire_all()
+    beats = session.get(StoryChapter, chapter.id).beats
+    assert len(beats) == 1
+    assert beats[0]["source_job_id"] == job_id
+    commits = session.exec(select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id)).all()
+    beat_commits = [commit for commit in commits if commit.beat_id == beats[0]["id"]]
+    assert len(beat_commits) == 1
+    session.refresh(timeline)
+    assert timeline.head_commit_id == beat_commits[0].id
+    assert timeline.play_version == 1
+    assert timeline.last_played_at is None
+    assert wis.find_lost_chat_artifacts(session) == []
+
+
+@pytest.mark.asyncio
+async def test_bound_reply_replay_reuses_exact_message_commit_without_advancing_twice(session, wired_engine):
+    from core.entities import JobStatus, TimelineCommit
+    from services.play_guard import capture_origin
+
+    chat, timeline = _seed_chat_with_timeline(session)
+    origin = capture_origin(session, chat)
+    job_id = "job-bound-writer-reply"
+    outputs = [{"role": "assistant", "content": "A single accepted reply.", "usage": {"completion_tokens": 4}}]
+    session.add(
+        Job(
+            id=job_id,
+            task_type="llm",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "chat_reply", "chat_id": chat.id},
+            metadata_={"type": "chat_reply", "chat_id": chat.id, "play_origin": origin},
+            outputs=outputs,
+        )
+    )
+    session.commit()
+    payload = {
+        "id": job_id,
+        "metadata": {"chat_id": chat.id, "play_origin": origin, "elapsed_ticks": 7},
+        "workflow": {"type": "chat_reply", "chat_id": chat.id},
+        "outputs": outputs,
+    }
+
+    await wis._handle_chat_reply(payload, session)
+    await wis._handle_chat_reply(payload)
+
+    session.expire_all()
+    messages = session.exec(select(Message).where(Message.chat_id == chat.id)).all()
+    assert len(messages) == 1
+    message = messages[0]
+    commits = session.exec(select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id)).all()
+    assert len(commits) == 2
+    reply_commit = next(commit for commit in commits if commit.message_id == message.id)
+    assert message.message_metadata["source_job_id"] == job_id
+    assert message.message_metadata["timeline_commit_id"] == reply_commit.id
+    assert message.message_metadata["elapsed_ticks"] == 7
+    assert reply_commit.clock_tick == 7
+    session.refresh(timeline)
+    assert timeline.play_version == 1
+    assert timeline.last_played_at is None
+    assert wis.find_lost_chat_artifacts(session) == []
+
+
+@pytest.mark.asyncio
+async def test_recovery_marks_stale_paid_reply_superseded_without_resubmitting(session, wired_engine):
+    from core.entities import JobStatus
+    from services.play_guard import capture_origin
+
+    chat, timeline = _seed_chat_with_timeline(session)
+    origin = capture_origin(session, chat)
+    job_id = "job-recovery-stale-writer"
+    output = [{"role": "assistant", "content": "ORCHID-17 must not leak into live play."}]
+    job = Job(
+        id=job_id,
+        task_type="llm",
+        status=JobStatus.COMPLETED,
+        workflow={"type": "chat_reply", "chat_id": chat.id},
+        metadata_={"type": "chat_reply", "chat_id": chat.id, "play_origin": origin},
+        outputs=output,
+    )
+    session.add(job)
+    session.commit()
+    _make_origin_stale(session, timeline)
+
+    result = await wis.reconcile_unpersisted_chat_replies()
+
+    assert result["found"] == 1
+    assert result["repaired"] == []
+    assert result["failed"] == []
+    session.expire_all()
+    saved_job = session.get(Job, job_id)
+    assert saved_job.metadata_["world_disposition"] == "superseded"
+    assert saved_job.outputs == output
+    assert session.exec(select(Message).where(Message.chat_id == chat.id)).all() == []
+    assert wis.find_lost_chat_artifacts(session) == []
+    session.refresh(timeline)
+    assert timeline.last_played_at is None
+
+
+@pytest.mark.asyncio
+async def test_cutaway_reply_is_author_only_and_costs_no_time_by_default(session, wired_engine):
+    from core.entities import TimelineCommit
+    from services.play_guard import capture_origin
+    from services.world_knowledge import message_audience
+
+    chat, timeline = _seed_chat_with_timeline(session)
+    origin = capture_origin(session, chat)
+    secret = "The masked courier carries ORCHID-17."
+    payload = {
+        "id": "job-cutaway-writer",
+        "metadata": {
+            "chat_id": chat.id,
+            "play_origin": origin,
+            "entry_mode": "prose",
+            "is_cutaway": True,
+            "cutaway_character_ids": [],
+        },
+        "outputs": [{"content": secret}],
+    }
+
+    await wis._handle_chat_reply(payload, session)
+
+    message = session.exec(select(Message).where(Message.chat_id == chat.id)).one()
+    commit = session.exec(select(TimelineCommit).where(TimelineCommit.message_id == message.id)).one()
+    assert message.message_metadata["audience"] == []
+    assert message.message_metadata["is_cutaway"] is True
+    assert message.message_metadata["elapsed_ticks"] == 0
+    assert message_audience(message) == []
+    assert commit.kind == "cutaway_beat"
+    assert commit.clock_tick == 0
+    assert secret not in (commit.summary or "")
+    assert payload["metadata"]["suppress_chain"] is True
+    session.refresh(timeline)
+    assert timeline.last_played_at is None

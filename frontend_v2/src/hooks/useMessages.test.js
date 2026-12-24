@@ -44,12 +44,36 @@ describe('useMessages', () => {
 
     afterEach(() => cleanup());
 
-    it('fetches messages for a chat with limit/offset and gates on chatId', async () => {
+    it('fetches Director messages with the compatibility default view', async () => {
         apiMock.get.mockResolvedValue([{ id: 'm1', content: 'hi' }]);
         const { wrapper } = createWrapper();
         const { result } = renderHook(() => useMessages('c1', { limit: 5, offset: 10 }), { wrapper });
         await waitFor(() => expect(result.current.data).toEqual([{ id: 'm1', content: 'hi' }]));
-        expect(apiMock.get).toHaveBeenCalledWith('/api/v2/chats/c1/messages', { params: { limit: 5, offset: 10 }, signal: expect.any(AbortSignal) });
+        expect(apiMock.get).toHaveBeenCalledWith('/api/v2/chats/c1/messages', {
+            params: { limit: 5, offset: 10, view: 'director' },
+            signal: expect.any(AbortSignal),
+        });
+    });
+
+    it('keeps Play and Director pages in separate caches and sends the selected view', async () => {
+        apiMock.get.mockResolvedValue([]);
+        const { wrapper, queryClient } = createWrapper();
+        renderHook(() => useMessages('c1', { view: 'play' }), { wrapper });
+        renderHook(() => useMessages('c1', { view: 'director' }), { wrapper });
+
+        await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(2));
+        expect(apiMock.get).toHaveBeenNthCalledWith(1, '/api/v2/chats/c1/messages', {
+            params: { view: 'play', limit: 100 },
+            signal: expect.any(AbortSignal),
+        });
+        expect(apiMock.get).toHaveBeenNthCalledWith(2, '/api/v2/chats/c1/messages', {
+            params: { view: 'director', limit: 100 },
+            signal: expect.any(AbortSignal),
+        });
+        expect(queryClient.getQueryCache().findAll({ queryKey: ['world_vault', 'messages', 'c1'] }).map((q) => q.queryKey)).toEqual([
+            ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'play'],
+            ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'],
+        ]);
     });
 
     it('does not fetch without a chatId', async () => {
@@ -62,7 +86,7 @@ describe('useMessages', () => {
     it('useEditMessage optimistically rewrites content and rolls back on error', async () => {
         apiMock.patch.mockRejectedValue(new Error('fail'));
         const { wrapper, queryClient } = createWrapper();
-        queryClient.setQueryData(['world_vault', 'messages', 'c1', 100, 0], [
+        queryClient.setQueryData(['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'], [
             { id: 'm1', content: 'old' },
             { id: 'm2', content: 'keep' },
         ]);
@@ -75,7 +99,7 @@ describe('useMessages', () => {
                 /* expected */
             }
         });
-        expect(queryClient.getQueryData(['world_vault', 'messages', 'c1', 100, 0])[0].content).toBe('old');
+        expect(queryClient.getQueryData(['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'])[0].content).toBe('old');
         expect(apiMock.patch).toHaveBeenCalledWith('/api/v2/chats/c1/messages/m1', { content: 'new' });
     });
 
@@ -83,13 +107,13 @@ describe('useMessages', () => {
         let resolvePatch;
         apiMock.patch.mockImplementation(() => new Promise((r) => { resolvePatch = r; }));
         const { wrapper, queryClient } = createWrapper();
-        queryClient.setQueryData(['world_vault', 'messages', 'c1', 100, 0], [{ id: 'm1', content: 'old' }]);
+        queryClient.setQueryData(['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'], [{ id: 'm1', content: 'old' }]);
         const { result } = renderHook(() => useEditMessage(), { wrapper });
 
         let pending;
         act(() => { pending = result.current.mutate({ chatId: 'c1', msgId: 'm1', content: 'new' }); });
         await waitFor(() => {
-            expect(queryClient.getQueryData(['world_vault', 'messages', 'c1', 100, 0])[0].content).toBe('new');
+            expect(queryClient.getQueryData(['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'])[0].content).toBe('new');
         });
 
         await act(async () => { resolvePatch({ id: 'm1' }); await pending; });
@@ -98,7 +122,7 @@ describe('useMessages', () => {
     it('useDeleteMessage optimistically removes and rolls back on error', async () => {
         apiMock.delete.mockRejectedValue(new Error('nope'));
         const { wrapper, queryClient } = createWrapper();
-        const key = ['world_vault', 'messages', 'c1', 100, 0];
+        const key = ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'];
         queryClient.setQueryData(key, [{ id: 'm1' }, { id: 'm2' }]);
         const { result } = renderHook(() => useDeleteMessage(), { wrapper });
 
@@ -112,17 +136,28 @@ describe('useMessages', () => {
         expect(queryClient.getQueryData(key)).toHaveLength(2);
     });
 
-    it('useRollbackChat posts rollback and invalidates messages + chat', async () => {
+    it('rolls back only the anchor message thread and view caches', async () => {
         apiMock.post.mockResolvedValue({ ok: true });
         const { wrapper, queryClient } = createWrapper();
-        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+        const playKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'play'];
+        const directorKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', '', 'asc', 'director'];
+        const directorSearchKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', 'clue', 'asc', 'director'];
+        const otherThreadKey = ['world_vault', 'messages', 'c1', 100, 0, 'branch-2', '', 'asc', 'director'];
+        queryClient.setQueryData(playKey, [{ id: 'public-message' }]);
+        queryClient.setQueryData(['world_vault', 'chats', 'c1'], { id: 'c1' });
+        queryClient.setQueryData(directorKey, [{ id: 'public-message' }]);
+        queryClient.setQueryData(directorSearchKey, [{ id: 'm5' }]);
+        queryClient.setQueryData(otherThreadKey, [{ id: 'other-message' }]);
         const { result } = renderHook(() => useRollbackChat(), { wrapper });
+
         await act(async () => result.current.mutateAsync({ chatId: 'c1', messageId: 'm5' }));
+
         expect(apiMock.post).toHaveBeenCalledWith('/api/v2/chats/c1/rollback', { message_id: 'm5' });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'messages', 'c1'] });
-        // exact: see useChatStreaming.test.js — the detail query is the only one a
-        // rollback changes.
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'c1'], exact: true });
+        expect(queryClient.getQueryState(directorKey).isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(directorSearchKey).isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(playKey).isInvalidated).toBe(false);
+        expect(queryClient.getQueryState(otherThreadKey).isInvalidated).toBe(false);
+        expect(queryClient.getQueryState(['world_vault', 'chats', 'c1']).isInvalidated).toBe(true);
     });
 
     it('useRegenerateReply posts with message_id only when provided', async () => {

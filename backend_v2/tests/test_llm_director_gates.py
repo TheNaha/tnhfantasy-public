@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from api.routes.world_vault.llm_config import get_director_gates
 from services.decision_schema import (
+    ALWAYS_ALLOWED_UPDATER_FIELDS,
     GATE_FIELD_MAP,
     IMAGE_TRIGGER_THRESHOLD,
     UPDATER_GATE_KEYS,
@@ -27,11 +28,7 @@ def test_registry_serves_exactly_the_primary_gates():
 
 
 def test_registry_does_not_serve_retired_aliases():
-    keys = {
-        gate["key"]
-        for category in get_director_gates()["categories"]
-        for gate in category["gates"]
-    }
+    keys = {gate["key"] for category in get_director_gates()["categories"] for gate in category["gates"]}
     for alias in (
         "gate_location",
         "gate_weather",
@@ -45,7 +42,8 @@ def test_registry_carries_labels_fields_and_threshold():
     data = get_director_gates()
     assert data["threshold"] == UPDATER_GATE_THRESHOLD
     assert data["image_threshold"] == IMAGE_TRIGGER_THRESHOLD
-    assert data["always_allowed_fields"] == ["scene_summary"]
+    assert data["always_allowed_fields"] == list(ALWAYS_ALLOWED_UPDATER_FIELDS)
+    assert data["always_allowed_fields"] == ["scene_summary", "clock_minutes_delta", "scene_extras"]
 
     for category in data["categories"]:
         assert category["title"]

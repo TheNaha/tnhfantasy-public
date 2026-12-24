@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { api } from '../api';
 import { reportError, useCreateResource, useDeleteResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { matchesMessageQueryScope } from './useMessages';
 import { DIRECTOR_TRACES_KEY } from './usePipeline';
 import { isActiveJobStatus } from '../utils/jobStatus';
 
@@ -18,7 +19,6 @@ import { isActiveJobStatus } from '../utils/jobStatus';
 // The list's own key used to be spelled three different ways. See
 // `chatListKey` below.
 const CHATS_ROOT_KEY = buildQueryKey(QUERY_KEYS.CHATS);
-const MESSAGES_ROOT_KEY = buildQueryKey(QUERY_KEYS.MESSAGES);
 const CHAT_LIST_KEY = [...CHATS_ROOT_KEY, 'list'];
 // `CHAT_DETAIL_KEY('list')` would be byte-identical to CHAT_LIST_KEY, so a
 // chat whose id is literally `list` would let a detail write/invalidation
@@ -281,52 +281,52 @@ export const useSendMessage = () => {
         // tab.
         mutationFn: ({ chatId, message, idempotencyKey }) =>
             api.post(`/api/v2/chats/${chatId}/messages`, message, { idempotencyKey, timeout: 120000 }),
-        onMutate: async ({ chatId, message }) => {
-            const keyPrefix = [...MESSAGES_ROOT_KEY, chatId];
-            await queryClient.cancelQueries({ queryKey: keyPrefix });
-            const previous = queryClient.getQueriesData({ queryKey: keyPrefix });
+        onMutate: async ({ chatId, message, view = 'play' }) => {
+            const scope = { chatId, branchId: message?.branch_id ?? null, view };
+            const messagePrefix = buildQueryKey(QUERY_KEYS.MESSAGES, chatId);
+            const shouldOptimisticallyUpdate = ({ queryKey }) =>
+                matchesMessageQueryScope(queryKey, scope) && queryKey[4] === 0 && !queryKey[6];
+            await queryClient.cancelQueries({ queryKey: messagePrefix, predicate: shouldOptimisticallyUpdate });
+            const previous = queryClient.getQueriesData({ queryKey: messagePrefix, predicate: shouldOptimisticallyUpdate });
             const optimisticMessage = {
                 id: `temp-${crypto.randomUUID()}`,
                 role: message.role,
                 content: message.content,
                 chat_id: chatId,
+                branch_id: message?.branch_id ?? undefined,
                 created_at: new Date().toISOString(),
                 optimistic: true,
             };
-            // Prefix update is what actually reaches the components: every page
-            // of messages lives under a longer key
-            // ([...,'messages',chatId,limit,offset,branch,search,tail]).
-            // A parallel exact-key write here was dead — getQueryData on the
-            // 3-element prefix never matched a real cache entry, so it created
-            // an orphan entry and the onError rollback branch that read it back
-            // could never run.
-            //
-            // Non-array entries are left alone, as in useEditMessage: spreading
-            // a non-iterable `old` throws inside the updater and takes the whole
-            // mutation (and its rollback) down with it.
-            // Walk the matching cache entries by key rather than through
-            // `setQueriesData`, whose updater only receives the data: the key
-            // is what says whether this is a SEARCH-filtered list. Those rows
-            // are a server answer to `?q=`, and appending a bubble there shows
-            // a message in a result set it does not match. The search slot is
-            // second from the end ([...,search,tail]).
-            queryClient.getQueryCache().findAll({ queryKey: keyPrefix }).forEach((query) => {
-                if (query.queryKey[query.queryKey.length - 2]) return;
-                queryClient.setQueryData(query.queryKey, (old) =>
-                    Array.isArray(old) ? [...old, optimisticMessage] : old
-                );
-            });
-            return { previous };
+            previous.forEach(([key]) => queryClient.setQueryData(key, (old) =>
+                Array.isArray(old) ? [...old, optimisticMessage] : old
+            ));
+            return { previous, scope };
         },
-        onError: (error, { chatId }, context) => {
+        onError: (error, variables, context) => {
             context?.previous?.forEach(([key, data]) => queryClient.setQueryData(key, data));
-            queryClient.invalidateQueries({ queryKey: [...MESSAGES_ROOT_KEY, chatId] });
+            if (context?.scope) {
+                queryClient.invalidateQueries({
+                    queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, context.scope.chatId),
+                    predicate: ({ queryKey }) => matchesMessageQueryScope(queryKey, context.scope),
+                });
+            }
             toast.error(error?.message || 'Failed to send message');
         },
-        onSuccess: (_, variables) => {
+        onSuccess: (data, variables) => {
+            const chatId = data?.chat_id || variables.chatId;
+            const scope = {
+                chatId,
+                branchId: chatId === variables.chatId
+                    ? variables.message?.branch_id ?? null
+                    : data?.branch_id ?? data?.active_branch_id ?? null,
+                view: variables.view ?? 'play',
+            };
             queryClient.invalidateQueries({ queryKey: CHAT_LIST_KEY });
-            queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.chatId) });
-            queryClient.invalidateQueries({ queryKey: [...MESSAGES_ROOT_KEY, variables.chatId] });
+            queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(chatId) });
+            queryClient.invalidateQueries({
+                queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId),
+                predicate: ({ queryKey }) => matchesMessageQueryScope(queryKey, scope),
+            });
             invalidateVaultAggregates(queryClient);
         }
     });

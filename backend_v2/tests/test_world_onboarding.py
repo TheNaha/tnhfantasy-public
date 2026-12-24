@@ -100,7 +100,10 @@ class TestTurnZeroStateSeedingAndMultiRelationships:
         assert resp.status_code == 200, resp.text
         data = resp.json()
         assert data["story_location"] == "Moonlit Courtyard"
-        assert data["story_time"] == "Midnight"
+        from services.timeline_service import format_clock_tick
+
+        assert data["state_snapshot"]["world_clock"]["tick"] == 0
+        assert data["story_time"] == format_clock_tick(world, 1, 0)
         assert data["location_id"] == loc.id
 
         snap = data["state_snapshot"]
@@ -120,9 +123,11 @@ class TestTurnZeroStateSeedingAndMultiRelationships:
 
     def test_context_builder_injects_skills_relationships_clock_and_crossover(self, session: Session):
         char = Character(name="Seraphina", description="Elven spellblade")
+        # Only the author projection includes both skill sets and full chronology.
         sections = build_system_prompt_sections(
             session,
             character=char,
+            viewer="director",
             state_snapshot={
                 "character_mood": "Guarded",
                 "current_activity": "Patrolling the courtyard",
@@ -542,9 +547,23 @@ class TestEnrichmentCuration:
                     "name": "Guild Hall",
                     "description": "Quest board and contracts.",
                     "selected": True,
+                },
+                {
+                    "name": "Back Alley Behind the Bar",
+                    "description": "A narrow passage beside the guild's favorite tavern.",
+                    "selected": True,
+                },
+            ],
+            "scenarios": [
+                {
+                    "id": "opening",
+                    "title": "Opening",
+                    "first_mes": "*Lyra waits.* Hi.",
+                    "location_name": "Back Alley Behind the Bar",
+                    "is_primary": True,
+                    "selected": True,
                 }
             ],
-            "scenarios": [{"title": "Opening", "first_mes": "*Lyra waits.* Hi.", "selected": True}],
             "persona": {
                 "name": "The Seeker",
                 "description": "A traveler seeking the guild's patron.",
@@ -552,6 +571,9 @@ class TestEnrichmentCuration:
             },
             "launch_chat": True,
         }
+        from services.world_architect.playable import prepare_card_preview
+
+        blueprint = prepare_card_preview(blueprint, initialize=True)
         resp = client.post("/api/v2/world-vault/onboarding/commit", json=blueprint)
         assert resp.status_code == 200, resp.text
         committed = resp.json()
@@ -572,6 +594,7 @@ class TestEnrichmentCuration:
             __import__("sqlmodel").select(Location).where(Location.name == "Back Alley Behind the Bar")
         ).first()
         assert alley is not None
+        assert chat.state_snapshot["world_clock"]["location_id"] == alley.id
         assert alley.world_id == committed["world_id"]
 
     def test_snap_time_label_maps_flavor_to_canonical_phases(self):
@@ -733,7 +756,10 @@ class TestEnrichmentFieldPasses:
         )
         char = blueprint["characters"][0]
         assert "guarded and dry-humoured" in char["personality"]
-        assert len(char["scenario"]) > 50
+        assert char["scenario"] == ""
+        assert blueprint["scenarios"][0]["initial_state_snapshot"]["opening_context"]["greeting"] == (
+            '*Velvet wipes a cup, not looking up.* "Closing soon."'
+        )
         assert blueprint["world"]["description"]
 
     async def test_rich_fields_skip_field_passes(self, session: Session, monkeypatch):
@@ -878,3 +904,630 @@ class TestEnrichmentRobustness:
         assert entries and entries[0]["category"] == "item"
         assert entries[0]["tags"] == ["artifact"]
         assert entries[0]["secondary_keys"] == ["brass lamp"]
+
+
+class TestCardSourceFidelity:
+    async def test_json_png_and_charx_keep_authored_fields_and_embedded_book(self, session: Session, monkeypatch):
+        import base64
+        import io
+        import zipfile
+
+        from PIL import Image, PngImagePlugin
+
+        from services.world_onboarding_service import analyze_card_for_onboarding
+
+        shared_prefix = "A sealed brass iris opens only when the station bell sounds. " * 5
+        character_book = {
+            "name": "Mira's Station Canon",
+            "description": "Card-authored station facts.",
+            "entries": [
+                {
+                    "keys": ["ORCHID-17"],
+                    "content": shared_prefix + "The bell's first note is always audible.",
+                    "enabled": True,
+                    "constant": True,
+                    "comment": "item",
+                    "tags": ["card canon"],
+                    "case_sensitive": True,
+                    "selective_logic": "and_any",
+                    "probability": 35,
+                    "secondary_keys": ["copper bell"],
+                    "insertion_order": 9,
+                },
+                {
+                    "keys": ["ORCHID-17"],
+                    "content": shared_prefix + "This disabled note remains in the source card.",
+                    "enabled": False,
+                    "constant": False,
+                    "comment": "rule",
+                    "tags": ["disabled"],
+                    "case_sensitive": False,
+                    "selective_logic": "or_any",
+                    "probability": 12,
+                    "secondary_keys": ["sealed door"],
+                    "insertion_order": 31,
+                },
+            ],
+        }
+        card = {
+            "spec": "chara_card_v3",
+            "spec_version": "3.1",
+            "data": {
+                "name": "Mira",
+                "description": "Mira tends the station archive above a quiet rail line.",
+                "personality": "Exacting, warm, and careful with old records.",
+                "scenario": "The first greeting is one possible opening, not shared history.",
+                "first_mes": "{{user}} arrives as {{char}} opens the archive door.\n",
+                "alternate_greetings": ["{{char}} waits in the signal room for {{user}}."],
+                "group_greetings": ["{{char}} welcomes the whole night crew."],
+                "creator": "Card Author",
+                "character_version": "Station release 4",
+                "creator_notes": "An author note kept out of the synthesis prompt.",
+                "system_prompt": "Preserve the card's voice.",
+                "post_history_instructions": "Keep {{char}} in character.",
+                "mes_example": "<START>\n{{user}}: Signal?\n{{char}}: Clear.\n",
+                "character_book": character_book,
+                "custom_author_field": {"retained": True},
+            },
+        }
+        card_json = json.dumps(card, ensure_ascii=False)
+        json_bytes = card_json.encode("utf-8")
+
+        png_info = PngImagePlugin.PngInfo()
+        png_info.add_text("chara", base64.b64encode(json_bytes).decode("ascii"))
+        png_buffer = io.BytesIO()
+        Image.new("RGB", (2, 2), (30, 40, 50)).save(png_buffer, format="PNG", pnginfo=png_info)
+        png_bytes = png_buffer.getvalue()
+
+        charx_buffer = io.BytesIO()
+        prompt_contents = []
+        with zipfile.ZipFile(charx_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("card.json", json_bytes)
+            archive.writestr("assets/main.png", b"synthetic-avatar")
+
+        monkeypatch.setattr(
+            "services.world_onboarding_service._get_enrichment_settings",
+            lambda: {"depth": "fast", "temperature": 0.35, "max_output_tokens": 0, "use_vision": False},
+        )
+
+        async def empty_blueprint(*_args, user_content, **_kwargs):
+            prompt_contents.append(user_content)
+            return {}, "synthetic"
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", empty_blueprint)
+
+        formats = (
+            ("mira.json", json_bytes, "json"),
+            ("mira.png", png_bytes, "png"),
+            ("mira.charx", charx_buffer.getvalue(), "charx"),
+        )
+        for filename, payload, expected_format in formats:
+            blueprint = await analyze_card_for_onboarding(
+                session,
+                file_bytes=payload,
+                filename=filename,
+                use_vision=False,
+            )
+            source = blueprint["source_card"]
+            character = blueprint["characters"][0]
+            assert blueprint["analysis_meta"]["source_format"] == expected_format
+            assert source["name"] == "Mira"
+            assert source["card_spec"] == "chara_card_v3"
+            assert source["card_spec_version"] == "3.1"
+            assert source["creator"] == "Card Author"
+            assert source["character_version"] == "Station release 4"
+            assert source["first_mes"] == card["data"]["first_mes"]
+            assert source["alternate_greetings"] == card["data"]["alternate_greetings"]
+            assert source["group_greetings"] == card["data"]["group_greetings"]
+            assert source["character_book"] == character_book
+            assert source["card_metadata"]["data"]["character_book"] == character_book
+            assert source["card_metadata"]["data"]["custom_author_field"] == {"retained": True}
+            assert "An author note kept out of the synthesis prompt." not in prompt_contents[-1]
+            assert "Keep {{char}} in character." not in prompt_contents[-1]
+
+            expected_fields = {
+                **card["data"],
+                "card_spec": card["spec"],
+                "card_spec_version": card["spec_version"],
+                "append_system_prompt": card["data"]["post_history_instructions"],
+            }
+            for field in (
+                "card_spec",
+                "card_spec_version",
+                "creator",
+                "character_version",
+                "group_greetings",
+                "creator_notes",
+                "system_prompt",
+                "append_system_prompt",
+                "mes_example",
+                "first_mes",
+                "alternate_greetings",
+            ):
+                assert character[field] == expected_fields.get(field)
+            assert character["card_metadata"] == source["card_metadata"]
+            if expected_format == "json":
+                assert character["avatar_base64"] is None
+            elif expected_format == "png":
+                assert base64.b64decode(character["avatar_base64"]) == payload
+            else:
+                assert base64.b64decode(character["avatar_base64"]) == b"synthetic-avatar"
+
+            entries = blueprint["lorebook"]["entries"]
+            assert len(entries) == 2
+            assert entries[0]["content"][:140] == entries[1]["content"][:140]
+            assert entries[0]["origin"] == entries[1]["origin"] == "card"
+            assert entries[0]["keys"] == []
+            assert entries[0]["always_on"] is True
+            assert entries[0]["enabled"] is True
+            assert entries[0]["category"] == "item"
+            assert entries[0]["tags"] == ["card canon"]
+            assert entries[0]["case_sensitive"] is True
+            assert entries[0]["selective_logic"] == "and_any"
+            assert entries[0]["probability"] == 35
+            assert entries[0]["secondary_keys"] == ["copper bell"]
+            assert entries[1]["enabled"] is False
+            assert entries[1]["keys"] == ["ORCHID-17"]
+            assert "constant" not in entries[0] and "insertion_order" not in entries[0]
+
+
+class TestExistingCardLoreFallback:
+    async def test_existing_character_uses_embedded_canon_fields(self, session: Session, monkeypatch):
+        from core.entities import Lorebook, LorebookEntry
+        from services.world_onboarding_service import analyze_existing_character_for_onboarding
+
+        world = World(name="Existing Card Lore World", description="A quiet archive district.")
+        session.add(world)
+        session.commit()
+        session.refresh(world)
+        book = Lorebook(name="Embedded Station Book", world_id=world.id)
+        session.add(book)
+        session.commit()
+        session.refresh(book)
+        character = Character(
+            name="Mira",
+            description="A station archivist.",
+            first_mes="*Mira checks the arrival board.* Hello.",
+            world_id=world.id,
+            embedded_lorebook_id=book.id,
+            card_metadata={},
+        )
+        session.add(character)
+        session.add(
+            LorebookEntry(
+                lorebook_id=book.id,
+                keys=["ORCHID-17"],
+                content="The platform bell marks every arrival.",
+                enabled=False,
+                always_on=True,
+                category="rule",
+                tags=["station canon"],
+                case_sensitive=True,
+                selective_logic="and_any",
+                probability=42,
+                secondary_keys=["platform bell"],
+            )
+        )
+        session.commit()
+        session.refresh(character)
+
+        monkeypatch.setattr(
+            "services.world_onboarding_service._get_enrichment_settings",
+            lambda: {"depth": "fast", "temperature": 0.35, "max_output_tokens": 0, "use_vision": False},
+        )
+
+        async def empty_blueprint(*_args, **_kwargs):
+            return {}, "synthetic"
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", empty_blueprint)
+        blueprint = await analyze_existing_character_for_onboarding(
+            session,
+            character_id=character.id,
+            use_vision=False,
+        )
+        source_entry = blueprint["source_card"]["character_book"]["entries"][0]
+        mapped_entry = blueprint["lorebook"]["entries"][0]
+        assert source_entry["enabled"] is False
+        assert source_entry["always_on"] is True
+        assert source_entry["keys"] == ["ORCHID-17"]
+        assert source_entry["secondary_keys"] == ["platform bell"]
+        assert mapped_entry["enabled"] is False
+        assert mapped_entry["always_on"] is True
+        assert mapped_entry["keys"] == ["ORCHID-17"]
+        assert mapped_entry["category"] == "rule"
+        assert mapped_entry["tags"] == ["station canon"]
+        assert mapped_entry["case_sensitive"] is True
+        assert mapped_entry["selective_logic"] == "and_any"
+        assert mapped_entry["probability"] == 42
+        assert mapped_entry["secondary_keys"] == ["platform bell"]
+
+
+class TestIndependentCardOpenings:
+    async def test_greetings_only_seed_their_own_scene(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _synthesize_card_blueprint
+
+        prompts = []
+
+        async def fake_json(_session, *, user_content, **_kwargs):
+            prompts.append(user_content)
+            return (
+                {
+                    "world_name": "Glass Signal",
+                    "world_description": "A compact neighborhood of small shops and apartment blocks.",
+                    "default_location": "Common House",
+                    "default_time": "Evening",
+                    "character_mood": "Wary at the cafe",
+                    "current_activity": "Waiting for the ticket",
+                    "relationship_status": "Strangers meeting",
+                    "inventory": ["One-use station ticket"],
+                    "weather": "Storm",
+                },
+                "synthetic",
+            )
+
+        def infer_location(*texts, **_kwargs):
+            evidence = " ".join(str(text or "") for text in texts)
+            if "CAFE_OPENING_MARKER" in evidence:
+                return "Corner Cafe"
+            if "ARCHIVE_OPENING_MARKER" in evidence:
+                return "Archive Room"
+            return ""
+
+        def infer_time(*texts, **_kwargs):
+            evidence = " ".join(str(text or "") for text in texts)
+            if "CAFE_OPENING_MARKER" in evidence:
+                return "Midday"
+            if "ARCHIVE_OPENING_MARKER" in evidence:
+                return "Night"
+            return None
+
+        monkeypatch.setattr(
+            "services.world_onboarding_service._get_enrichment_settings",
+            lambda: {
+                "depth": "fast",
+                "temperature": 0.35,
+                "max_output_tokens": 0,
+                "use_vision": False,
+            },
+        )
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", fake_json)
+        monkeypatch.setattr("services.world_onboarding_service._infer_location_from_text", infer_location)
+        monkeypatch.setattr("services.world_onboarding_service._infer_time_from_text", infer_time)
+
+        original_scenario = "GLOBAL_SCENARIO_MARKER: the shared premise mentions a station schedule."
+        original_greetings = [
+            "*CAFE_OPENING_MARKER: {{char}} mistakes {{user}} for a stranger at noon.*",
+            "*ARCHIVE_OPENING_MARKER: {{char}} greets {{user}} as a longtime roommate after dark.*",
+        ]
+        blueprint = await _synthesize_card_blueprint(
+            session,
+            char_data={
+                "name": "Mira",
+                "description": "Mira keeps a small neighborhood archive above the station.",
+                "personality": "Patient, observant, and exact about old records.",
+                "scenario": original_scenario,
+                "first_mes": original_greetings[0],
+                "alternate_greetings": original_greetings[1:],
+            },
+            avatar_bytes=None,
+            source_format="json",
+            use_vision=False,
+            existing_character_id=None,
+        )
+
+        assert len(prompts) == 1
+        assert "CAFE_OPENING_MARKER" not in prompts[0]
+        assert "ARCHIVE_OPENING_MARKER" not in prompts[0]
+        assert "GLOBAL_SCENARIO_MARKER" not in prompts[0]
+        assert blueprint["source_card"]["scenario"] == original_scenario
+        assert blueprint["characters"][0]["scenario"] == original_scenario
+        assert blueprint["world"]["description"] == "A compact neighborhood of small shops and apartment blocks."
+        assert blueprint["relationships"] == []
+        shared_snapshot = blueprint["initial_state_snapshot"]
+        assert "world_clock" not in shared_snapshot
+        assert "inventory" not in shared_snapshot
+        assert "weather" not in shared_snapshot
+        assert "character_mood" not in shared_snapshot
+        assert "current_activity" not in shared_snapshot
+        assert "relationship_status" not in shared_snapshot
+        assert "Corner Cafe" not in str(blueprint["characters"][0]["schedule"])
+        assert "Archive Room" not in str(blueprint["characters"][0]["schedule"])
+
+        first, alternate = blueprint["scenarios"]
+        assert first["first_mes"] == original_greetings[0]
+        assert alternate["first_mes"] == original_greetings[1]
+        assert first["initial_state_snapshot"]["opening_context"]["scenario"] == original_scenario
+        assert alternate["initial_state_snapshot"]["opening_context"]["scenario"] == original_scenario
+        assert first["initial_state_snapshot"]["world_clock"]["location"] == "Corner Cafe"
+        assert alternate["initial_state_snapshot"]["world_clock"]["location"] == "Archive Room"
+        assert first["start_tick"] != alternate["start_tick"]
+
+
+class TestReviewedPresenceKinds:
+    def test_explicit_six_way_kind_wins_over_coarse_detection(self):
+        from services.world_onboarding_service import _detect_presence_kind
+
+        for kind in Character.PRESENCE_KINDS:
+            assert _detect_presence_kind("Quiet Console", "", "", explicit_kind=kind) == kind
+
+    def test_person_evidence_overrides_old_place_verdict_but_not_reviewed_kind(self):
+        from services.world_onboarding_service import _detect_presence_kind
+
+        name = "Eleanora – The Goth Bully who's secretly sweet"
+        description = (
+            "Everyone at school knows Eleanora as the terrifying bully. She curses and threatens, "
+            "but across the street in her room she is soft and tender."
+        )
+        personality = "Aggressive, intimidating, foul-mouthed, sweet in private"
+        assert _detect_presence_kind(name, description, personality, llm_verdict="place") == "person"
+        assert (
+            _detect_presence_kind(
+                name,
+                description,
+                personality,
+                llm_verdict="person",
+                explicit_kind="setting",
+            )
+            == "setting"
+        )
+
+    async def test_nonliving_and_user_bound_rows_have_no_commute_schedule(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _synthesize_card_blueprint, enrich_blueprint_stage
+
+        llm_results = [
+            (
+                {
+                    "secondary_npcs": [
+                        {
+                            "name": "Archive Table",
+                            "description": "A bolted brass terminal at the archive desk.",
+                            "presence_kind": "object",
+                            "cast_tier": "role",
+                            "binding_scope": "location",
+                            "role_function": "Keeps the archive index available.",
+                        },
+                        {
+                            "name": "Station Atlas",
+                            "description": "The map and narrated rules of the station.",
+                            "presence_kind": "setting",
+                            "cast_tier": "main",
+                            "binding_scope": "world",
+                        },
+                    ]
+                },
+                "synthetic",
+            ),
+            (
+                {
+                    "character_schedule": [
+                        {"phase": "Evening", "location": "Archive Room", "activity": "Walks the desk"}
+                    ]
+                },
+                "synthetic",
+            ),
+        ]
+
+        async def fake_json(*_args, **_kwargs):
+            return llm_results.pop(0)
+
+        monkeypatch.setattr(
+            "services.world_onboarding_service._get_enrichment_settings",
+            lambda: {"depth": "fast", "temperature": 0.35, "max_output_tokens": 0, "use_vision": False},
+        )
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", fake_json)
+        blueprint = await _synthesize_card_blueprint(
+            session,
+            char_data={
+                "name": "Station Interface",
+                "description": "A user-bound voice console for the station archive.",
+                "presence_kind": "interface",
+                "cast_tier": "role",
+                "binding_scope": "user",
+                "role_function": "Follows the visitor and reads station records.",
+                "first_mes": "{{char}} welcomes {{user}} to the archive.",
+            },
+            avatar_bytes=None,
+            source_format="json",
+            use_vision=False,
+            existing_character_id=None,
+        )
+        primary = blueprint["characters"][0]
+        assert primary["presence_kind"] == "interface"
+        assert primary["binding_scope"] == "user"
+        assert primary["role_function"] == "Follows the visitor and reads station records."
+        assert primary["schedule"] == []
+        secondary = {npc["name"]: npc for npc in blueprint["secondary_npcs"]}
+        assert secondary["Archive Table"]["presence_kind"] == "object"
+        assert secondary["Archive Table"]["binding_scope"] == "location"
+        assert secondary["Archive Table"]["schedule"] == []
+        assert secondary["Station Atlas"]["presence_kind"] == "setting"
+        assert secondary["Station Atlas"]["binding_scope"] == "world"
+        assert secondary["Station Atlas"]["schedule"] == []
+
+        rerun = await enrich_blueprint_stage(session, stage="schedules", blueprint=blueprint)
+        rerun_primary = rerun["blueprint"]["characters"][0]
+        assert rerun_primary["presence_kind"] == "interface"
+        assert rerun_primary["binding_scope"] == "user"
+        assert rerun_primary["schedule"] == []
+
+
+class TestBlueprintStageLocks:
+    async def test_lore_stage_replaces_only_unchanged_stage_suggestions(self, session: Session, monkeypatch):
+        import copy
+
+        from services.world_architect.playable import prepare_card_preview
+        from services.world_onboarding_service import _normalize_blueprint_calendar, enrich_blueprint_stage
+
+        def entry(content, *, origin, stage=None, snapshot_content=None):
+            value = {
+                "keys": ["station"],
+                "content": content,
+                "enabled": True,
+                "always_on": False,
+                "category": "place",
+                "tags": [],
+                "secondary_keys": [],
+                "case_sensitive": False,
+                "selective_logic": None,
+                "probability": None,
+                "origin": origin,
+            }
+            if stage:
+                value["generated_by_stage"] = stage
+                value["generated_snapshot"] = {
+                    "keys": ["station"],
+                    "content": snapshot_content if snapshot_content is not None else content,
+                    "enabled": True,
+                    "always_on": False,
+                    "category": "place",
+                    "tags": [],
+                    "secondary_keys": [],
+                    "case_sensitive": False,
+                    "selective_logic": None,
+                    "probability": None,
+                }
+            return value
+
+        raw_source_entry = {"keys": ["bell"], "content": "The platform bell marks every arrival.", "enabled": True}
+        blueprint = prepare_card_preview(
+            {
+                "source_type": "character_card",
+                "source_card": {
+                    "name": "Mira",
+                    "description": "A patient station archivist.",
+                    "personality": "Careful and observant.",
+                    "scenario": "A new train reaches the station.",
+                    "first_mes": "*Mira checks the clock.* Welcome.",
+                    "character_book": {"name": "Station Source", "entries": [raw_source_entry]},
+                },
+                "world": {
+                    "name": "Station Stories",
+                    "description": "A neighborhood station and its connected streets.",
+                    "calendar": _normalize_blueprint_calendar(None, world_name="Station Stories", description=""),
+                },
+                "characters": [
+                    {
+                        "name": "Mira",
+                        "description": "A patient station archivist.",
+                        "personality": "Careful and observant.",
+                        "presence_kind": "person",
+                        "cast_tier": "main",
+                        "binding_scope": "world",
+                        "selected": True,
+                    }
+                ],
+                "locations": [{"name": "Station Platform", "description": "A covered platform.", "selected": True}],
+                "scenarios": [
+                    {
+                        "id": "opening",
+                        "title": "At the Platform",
+                        "first_mes": "*Mira checks the clock.* Welcome.",
+                        "location_name": "Station Platform",
+                        "is_primary": True,
+                        "selected": True,
+                    }
+                ],
+                "persona": {"name": "Traveler", "description": "A visitor to the station.", "create": True},
+                "lorebook": {
+                    "create": True,
+                    "name": "Station Source",
+                    "description": "Embedded card lore.",
+                    "embedded_book": {"create": True, "name": "Station Source", "description": "Embedded card lore."},
+                    "generated_book": {
+                        "create": True,
+                        "name": "Station Stories Lorebook",
+                        "description": "Generated additions.",
+                    },
+                    "entries": [
+                        {
+                            "keys": ["bell"],
+                            "content": raw_source_entry["content"],
+                            "enabled": True,
+                            "always_on": False,
+                            "origin": "card",
+                        },
+                        {
+                            "keys": ["traveler"],
+                            "content": "User-authored station note.",
+                            "enabled": True,
+                            "always_on": False,
+                            "origin": "user",
+                        },
+                        entry("Unchanged old suggestion.", origin="generated", stage="lore"),
+                        entry(
+                            "Edited by the reviewer.",
+                            origin="generated",
+                            stage="lore",
+                            snapshot_content="Before review.",
+                        ),
+                        entry("Architect-generated entry.", origin="generated", stage="architect"),
+                    ],
+                },
+                "initial_state_snapshot": {},
+            },
+            initialize=True,
+        )
+        original_blueprint = copy.deepcopy(blueprint)
+        generated_replies = [
+            {"entries": [{"keys": ["arrival"], "content": "First reviewed-world suggestion.", "category": "history"}]},
+            {"entries": [{"keys": ["whistle"], "content": "Second reviewed-world suggestion.", "category": "item"}]},
+        ]
+
+        async def fake_json(*_args, **_kwargs):
+            return generated_replies.pop(0), "synthetic"
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", fake_json)
+        first = await enrich_blueprint_stage(session, stage="lore", blueprint=blueprint)
+        first_entries = first["blueprint"]["lorebook"]["entries"]
+        first_contents = [value["content"] for value in first_entries]
+        assert raw_source_entry["content"] in first_contents
+        assert "User-authored station note." in first_contents
+        assert "Edited by the reviewer." in first_contents
+        assert "Architect-generated entry." in first_contents
+        assert "Unchanged old suggestion." not in first_contents
+        assert "First reviewed-world suggestion." in first_contents
+        assert blueprint["lorebook"]["entries"] == original_blueprint["lorebook"]["entries"]
+
+        second = await enrich_blueprint_stage(session, stage="lore", blueprint=first["blueprint"])
+        second_contents = [value["content"] for value in second["blueprint"]["lorebook"]["entries"]]
+        assert "First reviewed-world suggestion." not in second_contents
+        assert "Second reviewed-world suggestion." in second_contents
+        assert "Edited by the reviewer." in second_contents
+        assert raw_source_entry["content"] in second_contents
+
+        visual_blueprint = copy.deepcopy(blueprint)
+        card_location = visual_blueprint["locations"][0]
+        card_location["description"] = "Card-authored platform description."
+        card_location["atmosphere"] = ""
+        card_location["image_prompt"] = ""
+        card_location["field_origins"] = {"name": "card", "description": "card"}
+        visual_blueprint["locations"].append(
+            {
+                "name": "Director's Room",
+                "description": "A reviewer-authored private room.",
+                "atmosphere": "Keep this atmosphere.",
+                "image_prompt": "Keep this image prompt.",
+                "origin": "user",
+                "selected": True,
+            }
+        )
+        visual_blueprint["world"]["art_prompts"] = {"banner_prompt": "Keep the author's banner."}
+        visual_blueprint["world"].setdefault("field_origins", {})["art_prompts"] = "user"
+
+        async def fake_field(*_args, **_kwargs):
+            return (
+                "DESCRIPTION: Do not rewrite the authored place.\n"
+                "ATMOSPHERE: A fresh bell note rings through the station.\n"
+                "IMAGE_PROMPT: Empty platform under brass lamps, no people."
+            )
+
+        monkeypatch.setattr("services.world_onboarding_service._run_field_text", fake_field)
+        visual = await enrich_blueprint_stage(session, stage="visual_prompts", blueprint=visual_blueprint)
+        card_result, user_result = visual["blueprint"]["locations"]
+        assert card_result["description"] == "Card-authored platform description."
+        assert card_result["atmosphere"] == "A fresh bell note rings through the station."
+        assert card_result["image_prompt"] == "Empty platform under brass lamps, no people."
+        assert user_result["description"] == "A reviewer-authored private room."
+        assert user_result["atmosphere"] == "Keep this atmosphere."
+        assert user_result["image_prompt"] == "Keep this image prompt."
+        assert visual["blueprint"]["world"]["art_prompts"]["banner_prompt"] == "Keep the author's banner."

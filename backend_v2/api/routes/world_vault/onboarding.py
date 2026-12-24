@@ -134,6 +134,10 @@ class CrossoverPreviewRequest(BaseModel):
 
 
 class CommitBlueprintRequest(BaseModel):
+    source_type: str | None = None
+    persona_archetypes: list[dict] = Field(default_factory=list)
+    analysis_meta: dict = Field(default_factory=dict)
+    interactive_launch: bool = False
     world: Dict[str, Any] = Field(default_factory=dict)
     characters: List[Dict[str, Any]] = Field(default_factory=list)
     secondary_npcs: List[Dict[str, Any]] = Field(default_factory=list)
@@ -566,6 +570,14 @@ def _with_own_session(fn, /, *args, **kwargs):
         return fn(_s, *args, **kwargs)
 
 
+@router.post("/review-card")
+def review_card(request: CommitBlueprintRequest):
+    """Recheck an edited draft without persisting it or invoking generation."""
+    from services.world_architect.playable import prepare_card_preview
+
+    return prepare_card_preview(request.model_dump(), initialize=False)["readiness"]
+
+
 @router.post("/commit")
 async def commit_blueprint_endpoint(
     request: CommitBlueprintRequest,
@@ -763,7 +775,7 @@ class BatchOnboardingStartRequest(BaseModel):
 
 
 @router.post("/batch-start")
-async def batch_onboarding_start_endpoint(request: BatchOnboardingStartRequest):
+def batch_onboarding_start_endpoint(request: BatchOnboardingStartRequest):
     """Start or resume a background batch card enrichment queue with disk checkpoints."""
     from pathlib import Path
     from core.upload_validation import resolve_path_within

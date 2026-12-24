@@ -1,14 +1,12 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import {
     X, ImageIcon, Loader2, Paperclip, Palette, Wand2,
-    BookOpen, BookMarked, Ghost, Sparkles, Send, Square, Dices,
-    Shield, Target, MessageSquare, Clock, Feather, SlidersHorizontal,
-    Clapperboard, MapPin, Users, Plus
+    BookOpen, Ghost, Sparkles, Send, Square, Dices,
+    Shield, Target, MessageSquare, SlidersHorizontal
 } from 'lucide-react';
 import clsx from 'clsx';
-import toast from 'react-hot-toast';
 import { api } from '../../api';
-import { chronicleApi } from '../../api/chronicleApi';
+import SceneComposer, { DraftNotice } from './SceneComposer';
 import CommandPalette from './CommandPalette';
 import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
@@ -33,8 +31,8 @@ export default function ChatInputContainer({
     onOpenFullSettings,
     maxWidthCls = 'max-w-4xl',
     onNarrativeBeatCreated,
-    locations = [],
-    onChronicleRefresh,
+    composerMode: controlledMode, setComposerMode, directorOpen, openDirector, closeDirector, onOpenLedger,
+    scene, sceneLoading, retryScene, draft, draftStale, draftKey, changeDraft, acceptDraft,
     initialComposerMode = null,
 }) {
     const handleSelectMention = useCallback((item, startIndex, endIndex) => {
@@ -60,165 +58,17 @@ export default function ChatInputContainer({
     const [fateSkill, setFateSkill] = useState('Persuasion');
     const [showSteerBar, setShowSteerBar] = useState(false);
     const [steerDraft, setSteerDraft] = useState('');
-    const [playMode, setPlayMode] = useState(activeChat?.play_mode === 'narrative' ? 'narrative' : 'live');
-    const [composerMode, setComposerMode] = useState(() => {
-        if (initialComposerMode === 'write' || initialComposerMode === 'direct') return initialComposerMode;
-        return activeChat?.play_mode === 'narrative' ? 'write' : 'speak';
-    });
-    const [prosePov, setProsePov] = useState('third_person');
-    const [isCutaway, setIsCutaway] = useState(false);
-    const [cutawayLocationId, setCutawayLocationId] = useState('');
-    const [cutawayLocationLabel, setCutawayLocationLabel] = useState('');
-    const [cutawayCharacterIds, setCutawayCharacterIds] = useState([]);
-    const [skipStateUpdate, setSkipStateUpdate] = useState(false);
-    const [submittingProse, setSubmittingProse] = useState(false);
-    const [chapterTitleDraft, setChapterTitleDraft] = useState('');
-    const [insertingChapter, setInsertingChapter] = useState(false);
-    const [narrativeSkipMins, setNarrativeSkipMins] = useState(0);
-    const [submittingNarrative, setSubmittingNarrative] = useState(false);
-
-    useEffect(() => {
-        if (initialComposerMode === 'write' || initialComposerMode === 'direct' || initialComposerMode === 'speak') {
-            setComposerMode(initialComposerMode);
-        }
-    }, [initialComposerMode]);
-
-    useEffect(() => {
-        if (activeChat?.play_mode === 'narrative' || activeChat?.play_mode === 'live') {
-            setPlayMode(activeChat.play_mode);
-        }
-    }, [activeChat?.id, activeChat?.play_mode]);
-
-    const handleSwitchPlayMode = useCallback((nextMode) => {
-        setPlayMode(nextMode);
-        setComposerMode(nextMode === 'narrative' ? 'write' : 'speak');
-        if (activeChat?.id && handleChatUpdate) {
-            handleChatUpdate({ play_mode: nextMode });
-        }
-    }, [activeChat?.id, handleChatUpdate]);
-
-    const handleSwitchComposerMode = useCallback((next) => {
-        setComposerMode(next);
-        if (next === 'speak' && playMode !== 'live') {
-            setPlayMode('live');
-            if (activeChat?.id && handleChatUpdate) handleChatUpdate({ play_mode: 'live' });
-        } else if (next === 'write' && playMode !== 'narrative') {
-            setPlayMode('narrative');
-            if (activeChat?.id && handleChatUpdate) handleChatUpdate({ play_mode: 'narrative' });
-        }
-    }, [playMode, activeChat?.id, handleChatUpdate]);
-
-    const worldLocations = React.useMemo(() => {
-        if (!Array.isArray(locations)) return [];
-        if (activeChat?.world_id) {
-            const scoped = locations.filter((l) => !l.world_id || l.world_id === activeChat.world_id);
-            return scoped.length > 0 ? scoped : locations;
-        }
-        return locations;
-    }, [locations, activeChat?.world_id]);
-
-    const worldCast = React.useMemo(() => {
-        if (!Array.isArray(characters)) return [];
-        if (activeChat?.world_id) {
-            const scoped = characters.filter((c) => c.world_id === activeChat.world_id);
-            if (scoped.length > 0) return scoped.slice(0, 12);
-        }
-        return characters.slice(0, 12);
-    }, [characters, activeChat?.world_id]);
-
-    const toggleCutawayChar = useCallback((charId) => {
-        setCutawayCharacterIds((prev) =>
-            prev.includes(charId) ? prev.filter((id) => id !== charId) : [...prev, charId]
-        );
-    }, []);
-
-    const handleSubmitProse = useCallback(async (requestedMode = 'auto') => {
-        if (!activeChatId || submittingProse) return;
-        const rawDraft = message || '';
-        const trimmed = rawDraft.trim();
-        const mode = requestedMode === 'author'
-            ? 'author'
-            : (trimmed ? 'author_and_continue' : 'continue');
-        if (mode === 'author' && !trimmed) {
-            toast.error('Write a passage first to add it directly.');
-            return;
-        }
-        const selectedLoc = worldLocations.find((l) => l.id === cutawayLocationId);
-        const resolvedLocLabel = selectedLoc?.name || cutawayLocationLabel.trim() || undefined;
-        setSubmittingProse(true);
-        setMessage('');
-        try {
-            const res = await chronicleApi.createProse(activeChatId, {
-                mode,
-                content: trimmed,
-                prose_pov: prosePov,
-                is_cutaway: isCutaway,
-                cutaway_location_id: isCutaway && cutawayLocationId ? cutawayLocationId : undefined,
-                cutaway_location_label: isCutaway ? resolvedLocLabel : undefined,
-                cutaway_character_ids: isCutaway ? cutawayCharacterIds : [],
-                skip_state_update: skipStateUpdate,
-            });
-            if (mode === 'author') {
-                toast.success(isCutaway ? 'Cutaway passage added to Chronicle' : 'Prose passage added to Chronicle');
-            } else {
-                toast.success(isCutaway ? 'Writing off-screen cutaway…' : 'Continuing Chronicle prose…');
-            }
-            onChronicleRefresh?.();
-            onNarrativeBeatCreated?.(res);
-        } catch (err) {
-            if (rawDraft) setMessage(rawDraft);
-            toast.error(err?.message || 'Failed to write prose passage');
-        } finally {
-            setSubmittingProse(false);
-        }
-    }, [
-        activeChatId, submittingProse, message, setMessage, worldLocations,
-        cutawayLocationId, cutawayLocationLabel, prosePov, isCutaway,
-        cutawayCharacterIds, skipStateUpdate, onChronicleRefresh, onNarrativeBeatCreated,
-    ]);
-
-    const handleInsertChapterDivider = useCallback(async () => {
-        if (!activeChatId || !chapterTitleDraft.trim() || insertingChapter) return;
-        setInsertingChapter(true);
-        try {
-            const created = await chronicleApi.createChapterDivider(activeChatId, {
-                chapter_title: chapterTitleDraft.trim(),
-            });
-            setChapterTitleDraft('');
-            toast.success(`Chapter divider "${created.content}" inserted`);
-            onChronicleRefresh?.();
-        } catch (err) {
-            toast.error(err?.message || 'Failed to insert chapter divider');
-        } finally {
-            setInsertingChapter(false);
-        }
-    }, [activeChatId, chapterTitleDraft, insertingChapter, onChronicleRefresh]);
-
-    const handleSendNarrativeBeat = useCallback(async () => {
-        if (!activeChatId || submittingNarrative) return;
-        const rawDraft = message || '';
-        const promptText = rawDraft.trim();
-        const skipMins = narrativeSkipMins;
-        setSubmittingNarrative(true);
-        setMessage('');
-        setNarrativeSkipMins(0);
-        try {
-            await api.post(`/api/v2/chats/${activeChatId}/narrative-beat`, {
-                prompt: promptText,
-                minutes_advance: skipMins,
-                run_pulse: skipMins > 0,
-            });
-            toast.success(skipMins > 0 ? 'Advancing timeline in Narrative Mode...' : 'Writing Narrative Beat...');
-            onNarrativeBeatCreated?.();
-        } catch (err) {
-            if (rawDraft) setMessage(rawDraft);
-            setNarrativeSkipMins(skipMins);
-            toast.error(err?.message || 'Failed to advance narrative beat');
-        } finally {
-            setSubmittingNarrative(false);
-        }
-    }, [activeChatId, submittingNarrative, message, narrativeSkipMins, setMessage, onNarrativeBeatCreated]);
-
+    const [localMode, setLocalMode] = useState(initialComposerMode || 'speak');
+    const composerMode = controlledMode || localMode;
+    const playMode = composerMode === 'speak' ? 'live' : 'narrative';
+    const switchMode = (next) => {
+        setShowMoreTools?.(false);
+        setShowLensChips(false);
+        setActiveCommand?.(null);
+        (setComposerMode || setLocalMode)(next);
+        if (next === 'speak') closeDirector?.();
+    };
+    const handleSwitchPlayMode = next => switchMode(next === 'narrative' ? 'write' : 'speak');
     const [lensActionChips, setLensActionChips] = useState([]);
     const [showLensChips, setShowLensChips] = useState(false);
 
@@ -236,28 +86,6 @@ export default function ChatInputContainer({
         }
     }, [activeChatId, showLensChips]);
 
-    const handleComposerSubmit = useCallback(() => {
-        if (composerMode === 'write') {
-            handleSubmitProse('auto');
-        } else if (composerMode === 'direct') {
-            handleSendNarrativeBeat();
-        } else {
-            handleSendMessage();
-        }
-    }, [composerMode, handleSubmitProse, handleSendNarrativeBeat, handleSendMessage]);
-
-    const handleComposerKeyDown = useCallback((e) => {
-        if ((composerMode === 'write' || composerMode === 'direct') && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
-            e.preventDefault();
-            if (composerMode === 'write') {
-                handleSubmitProse('auto');
-            } else {
-                handleSendNarrativeBeat();
-            }
-            return;
-        }
-        handleKeyDown?.(e);
-    }, [composerMode, handleSubmitProse, handleSendNarrativeBeat, handleKeyDown]);
     const [composerHeight, setComposerHeight] = useState(() => {
         try {
             const raw = localStorage.getItem('tnh_chat_composer_h');
@@ -298,7 +126,7 @@ export default function ChatInputContainer({
     ];
 
     const snapshot = activeChat?.state_snapshot || {};
-    const actionChips = snapshot.last_director_decision?.suggested_action_chips || [];
+    const actionChips = directorOpen ? snapshot.last_director_decision?.suggested_action_chips || [] : [];
 
     const handleRollFate = useCallback(() => {
         const roll = Math.floor(Math.random() * 20) + 1;
@@ -341,8 +169,31 @@ export default function ChatInputContainer({
         return () => window.removeEventListener('keydown', handleKeyDownEsc);
     }, [showMoreTools, showFateMenu, showSteerBar, setShowMoreTools]);
 
+    const modeBar = activeChatId && (
+        <div role="tablist" aria-label="Chronicle composer mode" className="mb-1 flex items-center overflow-x-auto rounded-xl bg-[var(--atelier-sunken)] p-0.5">
+            {['speak', 'act', 'write', 'meanwhile', 'wait', ...(directorOpen || composerMode === 'direct' ? ['direct'] : [])].map(mode => (
+                <button key={mode} type="button" role="tab" aria-selected={mode === composerMode} data-testid={`composer-mode-${mode}`}
+                    onClick={() => switchMode(mode)}
+                    className={clsx('min-h-11 shrink-0 grow rounded-lg px-2 text-xs font-semibold transition-colors', mode === composerMode
+                        ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
+                        : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]')}>
+                    {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                </button>
+            ))}
+        </div>
+    );
+    if (activeChatId && composerMode !== 'speak' && draft) {
+        return <div className="relative min-w-0 border-t border-[var(--atelier-border)] atelier-glass-strong px-3 py-2">
+            <div className={clsx(maxWidthCls, 'mx-auto max-h-[52dvh] overflow-y-auto custom-scrollbar')}>
+                {modeBar}
+                <SceneComposer key={draftKey} {...{ scene, activeChatId, draft, changeDraft, acceptDraft, draftStale, retryScene,
+                    openDirector, textareaRef, setMessage, setTargetCharacterId, switchMode, onOpenLedger, composerHeight }}
+                    onAccepted={onNarrativeBeatCreated} />
+            </div>
+        </div>;
+    }
     return (
-        <div className="relative px-3 sm:px-4 lg:px-6 pt-2 sm:pt-2.5 pb-2.5 sm:pb-4 border-t border-[var(--atelier-border)] atelier-glass-strong shrink-0">
+        <div className="relative px-3 sm:px-4 lg:px-6 pt-2 pb-2.5 sm:pb-4 border-t border-[var(--atelier-border)] atelier-glass-strong shrink-0">
             {/* Draggable top-edge resize handle for composer height */}
             <div
                 role="separator"
@@ -359,6 +210,8 @@ export default function ChatInputContainer({
                 <div className="w-10 h-1 rounded-full bg-white/15 group-hover/resize:bg-cyan-400/70 transition-colors" />
             </div>
             <div className={clsx(maxWidthCls, 'mx-auto transition-[max-width] duration-200')}>
+                {modeBar}
+                <DraftNotice {...{ draft, draftStale, changeDraft, retryScene, openDirector, textareaRef }} />
                 {pendingAttachment && (
                     <div className="mb-2 flex items-center gap-2 px-3 py-2 bg-blue-500/10 border border-blue-500/20 rounded-xl text-sm text-blue-300">
                         <ImageIcon size={13} className="shrink-0" />
@@ -478,226 +331,6 @@ export default function ChatInputContainer({
                     </div>
                 )}
 
-                {/* Unified Chronicle 3-Mode Atelier Switcher (Speak · Write · Direct) */}
-                {activeChatId && (
-                    <div className="mb-2 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div
-                                className="inline-flex items-center rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] p-0.5"
-                                role="tablist"
-                                aria-label="Chronicle composer mode"
-                            >
-                                {[
-                                    { id: 'speak', label: 'Speak', icon: MessageSquare, title: 'Live roleplay dialogue turn' },
-                                    { id: 'write', label: 'Write', icon: Feather, title: 'Literary prose passage or off-screen cutaway' },
-                                    { id: 'direct', label: 'Direct', icon: SlidersHorizontal, title: 'Chapter dividers, world beats & direction' },
-                                ].map((m) => {
-                                    const ModeIcon = m.icon;
-                                    const active = composerMode === m.id;
-                                    return (
-                                        <button
-                                            key={m.id}
-                                            type="button"
-                                            role="tab"
-                                            aria-selected={active}
-                                            data-testid={`composer-mode-${m.id}`}
-                                            onClick={() => handleSwitchComposerMode(m.id)}
-                                            title={m.title}
-                                            className={clsx(
-                                                'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-2xs font-medium transition-colors',
-                                                active
-                                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
-                                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
-                                            )}
-                                        >
-                                            <ModeIcon size={11} />
-                                            <span>{m.label}</span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-
-                            {composerMode === 'write' && (
-                                <div className="flex flex-wrap items-center gap-1.5 text-2xs">
-                                    <button
-                                        type="button"
-                                        onClick={() => setProsePov((p) => (p === 'third_person' ? 'second_person' : 'third_person'))}
-                                        data-testid="chronicle-pov-toggle"
-                                        className="px-2 py-1 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] transition-colors"
-                                        title="Toggle prose point of view"
-                                    >
-                                        POV: {prosePov === 'second_person' ? '2nd' : '3rd'}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsCutaway((v) => !v)}
-                                        data-testid="chronicle-cutaway-toggle"
-                                        className={clsx(
-                                            'inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors',
-                                            isCutaway
-                                                ? 'bg-[color-mix(in_oklch,var(--atelier-warning)_16%,transparent)] border-[color-mix(in_oklch,var(--atelier-warning)_45%,transparent)] text-[var(--atelier-warning)] font-medium'
-                                                : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
-                                        )}
-                                        title="Write an off-screen cutaway elsewhere in the world (keeps your persona's location & inventory locked)"
-                                    >
-                                        <Clapperboard size={11} />
-                                        <span>Cutaway</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setSkipStateUpdate((v) => !v)}
-                                        className={clsx(
-                                            'px-2 py-1 rounded-lg border transition-colors',
-                                            skipStateUpdate
-                                                ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)] text-[var(--atelier-accent)]'
-                                                : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
-                                        )}
-                                        title="Skip World Statekeeper extraction for this passage"
-                                    >
-                                        {skipStateUpdate ? 'Pure prose' : 'Live state'}
-                                    </button>
-                                    {message?.trim() && (
-                                        <button
-                                            type="button"
-                                            disabled={submittingProse}
-                                            onClick={() => handleSubmitProse('author')}
-                                            data-testid="chronicle-add-passage-btn"
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--atelier-surface)] border border-[var(--atelier-border)] text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] font-medium transition-colors disabled:opacity-40"
-                                            title="Insert your passage into the Chronicle without generating an AI continuation"
-                                        >
-                                            <Plus size={11} /> Add only
-                                        </button>
-                                    )}
-                                </div>
-                            )}
-
-                            {composerMode === 'direct' && (
-                                <div className="flex flex-wrap items-center gap-1 text-2xs">
-                                    <Clock size={11} className="text-[var(--atelier-text-muted)] shrink-0" />
-                                    {[
-                                        { mins: 0, label: 'Now' },
-                                        { mins: 30, label: '+30m' },
-                                        { mins: 120, label: '+2h' },
-                                        { mins: 240, label: '+4h' },
-                                    ].map(({ mins, label }) => (
-                                        <button
-                                            key={mins}
-                                            type="button"
-                                            onClick={() => setNarrativeSkipMins(mins)}
-                                            className={clsx(
-                                                'px-2 py-0.5 rounded-md transition-colors',
-                                                narrativeSkipMins === mins
-                                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)] font-semibold'
-                                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
-                                            )}
-                                        >
-                                            {label}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-
-                        {/* Cutaway location & cast picker (compact scroll row on mobile) */}
-                        {composerMode === 'write' && isCutaway && (
-                            <div
-                                data-testid="chronicle-cutaway-bar"
-                                className="rounded-xl border border-[color-mix(in_oklch,var(--atelier-warning)_30%,var(--atelier-border))] bg-[color-mix(in_oklch,var(--atelier-surface)_90%,var(--atelier-warning)_4%)] px-2.5 py-1.5 sm:px-3 sm:py-2 space-y-1.5 sm:space-y-2 text-2xs"
-                            >
-                                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                                    <span className="hidden sm:inline-flex items-center gap-1 font-semibold uppercase tracking-[0.12em] text-[var(--atelier-warning)]">
-                                        <MapPin size={11} /> Cutaway Scene
-                                    </span>
-                                    <select
-                                        value={cutawayLocationId}
-                                        onChange={(e) => {
-                                            setCutawayLocationId(e.target.value);
-                                            const found = worldLocations.find((l) => l.id === e.target.value);
-                                            if (found) setCutawayLocationLabel(found.name);
-                                        }}
-                                        aria-label="Cutaway location"
-                                        className="h-7 max-w-[46%] sm:max-w-none rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] focus:border-[var(--atelier-accent)] outline-none"
-                                    >
-                                        <option value="">Custom off-screen…</option>
-                                        {worldLocations.map((loc) => (
-                                            <option key={loc.id} value={loc.id}>{loc.name}</option>
-                                        ))}
-                                    </select>
-                                    {!cutawayLocationId && (
-                                        <input
-                                            type="text"
-                                            value={cutawayLocationLabel}
-                                            onChange={(e) => setCutawayLocationLabel(e.target.value)}
-                                            placeholder="Off-screen location…"
-                                            aria-label="Custom cutaway location label"
-                                            className="flex-1 min-w-[120px] h-7 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] outline-none focus:border-[var(--atelier-accent)]"
-                                        />
-                                    )}
-                                </div>
-                                {worldCast.length > 0 && (
-                                    <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5 sm:flex-wrap">
-                                        <span className="inline-flex items-center gap-1 text-[var(--atelier-text-muted)] shrink-0">
-                                            <Users size={11} /> Cast:
-                                        </span>
-                                        {worldCast.map((c) => {
-                                            const picked = cutawayCharacterIds.includes(c.id);
-                                            return (
-                                                <button
-                                                    key={c.id}
-                                                    type="button"
-                                                    onClick={() => toggleCutawayChar(c.id)}
-                                                    className={clsx(
-                                                        'shrink-0 px-2 py-0.5 rounded-full border transition-colors',
-                                                        picked
-                                                            ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)] text-[var(--atelier-accent)] font-medium'
-                                                            : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
-                                                    )}
-                                                >
-                                                    {c.name}
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        )}
-
-                        {/* Direct Mode: Chapter Divider & Director strip */}
-                        {composerMode === 'direct' && (
-                            <div
-                                data-testid="chronicle-direct-bar"
-                                className="rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-3 py-2 flex flex-wrap items-center gap-2 text-xs"
-                            >
-                                <BookMarked size={13} className="text-[var(--atelier-accent)] shrink-0" />
-                                <input
-                                    type="text"
-                                    value={chapterTitleDraft}
-                                    onChange={(e) => setChapterTitleDraft(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                            e.preventDefault();
-                                            handleInsertChapterDivider();
-                                        }
-                                    }}
-                                    placeholder="New Chapter title (e.g. Chapter II — The Ash Gate)…"
-                                    aria-label="Chapter divider title"
-                                    className="flex-1 min-w-[180px] h-7 rounded-lg bg-[var(--atelier-surface)] border border-[var(--atelier-border)] px-2.5 text-xs text-[var(--atelier-text)] outline-none focus:border-[var(--atelier-accent)]"
-                                />
-                                <button
-                                    type="button"
-                                    disabled={insertingChapter || !chapterTitleDraft.trim()}
-                                    onClick={handleInsertChapterDivider}
-                                    data-testid="chronicle-insert-chapter-btn"
-                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] text-2xs font-semibold hover:brightness-110 disabled:opacity-40 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-                                >
-                                    {insertingChapter ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
-                                    Insert Chapter
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                )}
-
                 {/* Compact active-state status chip (only visible when non-default speaker or queued D20 roll is active) */}
                 {activeChatId && (targetCharacterId || pendingFateRoll) && (
                     <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs">
@@ -720,18 +353,6 @@ export default function ChatInputContainer({
                                     <Dices size={10} />
                                     <span>{pendingFateRoll.skill} d20={pendingFateRoll.roll} vs DC {pendingFateRoll.dc} · {pendingFateRoll.outcome}</span>
                                     <X size={10} className="opacity-70" />
-                                </button>
-                            )}
-                            {playMode === 'narrative' && (
-                                <button
-                                    type="button"
-                                    onClick={() => handleSwitchPlayMode('live')}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-gray-200 transition-colors"
-                                    title="Switch back to Dialogue mode"
-                                >
-                                    <BookOpen size={10} style={{ color: 'var(--world-accent, #a5b4fc)' }} />
-                                    <span>Prose{narrativeSkipMins > 0 ? ` · +${narrativeSkipMins >= 60 ? `${narrativeSkipMins / 60}h` : `${narrativeSkipMins}m`}` : ''}</span>
-                                    <X size={10} className="opacity-60" />
                                 </button>
                             )}
                             {targetCharacterId && (() => {
@@ -774,6 +395,7 @@ export default function ChatInputContainer({
 
                 <div className="relative">
                     <CommandPalette
+                        textareaRef={textareaRef}
                         message={message}
                         activeCommand={activeCommand}
                         onSelect={(c) => {
@@ -800,23 +422,9 @@ export default function ChatInputContainer({
                         textareaRef={textareaRef}
                         value={message}
                         onChange={handleTextChange}
-                        onKeyDown={handleComposerKeyDown}
-                        placeholder={
-                            isGeneratingReply || submittingNarrative || submittingProse
-                                ? 'AI is generating a reply...'
-                                : activeCommand
-                                    ? activeCommand.argPlaceholder
-                                    : activeChatId
-                                        ? (composerMode === 'write'
-                                            ? (isCutaway
-                                                ? 'Write an off-screen cutaway passage, or leave blank for AI to write the cutaway…'
-                                                : 'Write a literary prose passage, or leave blank for AI to continue the Chronicle…')
-                                            : composerMode === 'direct'
-                                                ? 'Direct the next World Beat or leave blank to advance the timeline…'
-                                                : 'Type a message...')
-                                        : 'Select a chat to start...'
-                        }
-                        disabled={isGeneratingReply || sendMessageMutation.isPending || submittingNarrative || submittingProse || !activeChatId}
+                        onKeyDown={handleKeyDown}
+                        placeholder={isGeneratingReply ? 'AI is generating a reply...' : activeCommand ? activeCommand.argPlaceholder : activeChatId ? 'Type a message...' : 'Select a chat to start...'}
+                        disabled={isGeneratingReply || sendMessageMutation.isPending || !activeChatId || sceneLoading}
                         activeCommand={activeCommand}
                         onClearCommand={() => { setActiveCommand(null); setMessage(activeCommand.cmd + ' ' + message); }}
                         composerHeight={composerHeight}
@@ -887,7 +495,7 @@ export default function ChatInputContainer({
 
                         {/* Quick Tune Sliders & Director Mode Popover (desktop; mobile uses Scene Controls) */}
                         <div className="hidden sm:flex items-center gap-1">
-                        {activeChatId && (
+                        {(directorOpen || !scene) && activeChatId && (
                             <QuickTunePopover
                                 mode="chat"
                                 temperature={activeChat?.temperature}
@@ -930,7 +538,7 @@ export default function ChatInputContainer({
                             type="button"
                             onClick={() => setShowMoreTools(v => !v)}
                             className={clsx(
-                                "no-touch-padding relative w-9 h-9 inline-flex items-center justify-center shrink-0 transition-all rounded-xl",
+                                "no-touch-padding relative w-11 h-11 inline-flex items-center justify-center shrink-0 transition-all rounded-xl",
                                 (showMoreTools || turnDirective || showSteerBar || showFateMenu)
                                     ? "text-purple-300 bg-purple-500/20 shadow-[0_0_10px_rgba(168,85,247,0.25)] border border-purple-500/30"
                                     : (agenticMode || narrateMode)
@@ -996,29 +604,6 @@ export default function ChatInputContainer({
                                                     <BookOpen size={11} /> Prose
                                                 </button>
                                             </div>
-                                            {playMode === 'narrative' && (
-                                                <div className="flex items-center gap-1 text-2xs">
-                                                    <Clock size={11} className="text-gray-400 shrink-0" />
-                                                    {[
-                                                        { mins: 0, label: 'Now' },
-                                                        { mins: 30, label: '+30m' },
-                                                        { mins: 120, label: '+2h' },
-                                                        { mins: 240, label: '+4h' },
-                                                    ].map(({ mins, label }) => (
-                                                        <button
-                                                            key={mins}
-                                                            type="button"
-                                                            onClick={() => setNarrativeSkipMins(mins)}
-                                                            className={clsx(
-                                                                'flex-1 py-0.5 rounded-md text-center transition-colors',
-                                                                narrativeSkipMins === mins ? 'bg-white/15 text-white font-semibold' : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
-                                                            )}
-                                                        >
-                                                            {label}
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                            )}
                                             {activeChat?.additional_character_ids?.length > 0 && (
                                                 <div className="flex items-center gap-2 pt-0.5">
                                                     <span className="text-2xs text-gray-400 shrink-0">Speaker</span>
@@ -1339,40 +924,12 @@ export default function ChatInputContainer({
                                 </button>
                             ) : (
                                 <button
-                                    onClick={handleComposerSubmit}
-                                    disabled={
-                                        composerMode === 'write'
-                                            ? submittingProse
-                                            : composerMode === 'direct'
-                                                ? submittingNarrative
-                                                : !canSend
-                                    }
-                                    aria-label={
-                                        composerMode === 'write'
-                                            ? (message?.trim() ? 'Author prose and continue' : 'Continue prose')
-                                            : composerMode === 'direct'
-                                                ? 'Advance narrative beat'
-                                                : 'Send message'
-                                    }
-                                    className={clsx(
-                                        "p-1.5 sm:p-2 transition-all rounded-xl",
-                                        composerMode === 'write'
-                                            ? "bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] hover:brightness-110 hover:scale-105"
-                                            : composerMode === 'direct'
-                                                ? "bg-purple-600 text-white shadow-[0_0_12px_rgba(147,51,234,0.4)] hover:bg-purple-500 hover:scale-105"
-                                                : canSend
-                                                    ? "bg-blue-600 text-white shadow-[0_0_12px_rgba(37,99,235,0.4)] hover:bg-blue-500 hover:scale-105"
-                                                    : "bg-gray-800 text-gray-500 cursor-not-allowed"
-                                    )}
+                                    onClick={handleSendMessage}
+                                    disabled={!canSend || draftStale || sceneLoading}
+                                    aria-label="Send message"
+                                    className="min-w-11 min-h-11 rounded-xl inline-flex items-center justify-center bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] disabled:opacity-40"
                                 >
-                                    {(sendMessageMutation.isPending || submittingNarrative || submittingProse)
-                                        ? <Loader2 size={16} className="animate-spin" />
-                                        : composerMode === 'write'
-                                            ? <Feather size={16} />
-                                            : composerMode === 'direct'
-                                                ? <BookOpen size={16} />
-                                                : <Send size={16} className={canSend ? "translate-x-0.5 -translate-y-0.5" : ""} />
-                                    }
+                                    {sendMessageMutation.isPending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                                 </button>
                             )}
                         </div>

@@ -114,12 +114,14 @@ export default function Img2ImgGenerator() {
                                 Lower = More like original • Higher = More creative
                             </p>
                         </div>
+                        <div className="pt-2 border-t border-white/5">
+                            <FastModeToggle fastMode={fastMode} setFastMode={setFastMode} />
+                        </div>
                     </div>
                 </>
             }
             rightColumnBottom={
                 <>
-                    <div className="mb-3"><FastModeToggle fastMode={fastMode} setFastMode={setFastMode} /></div>
                     <GenerateActionBar
                         generating={generating}
                         progress={progress}

@@ -156,12 +156,10 @@ describe('ChatWorkspace avatar viewer', () => {
 
 describe('ChatWorkspace Scenes gallery', () => {
     async function openScenesGallery() {
-        // The Scenes button lives in the context panel, which starts
-        // collapsed below 1600px (ChatWorkspaceContext) — jsdom is 1024,
-        // so pin it open. Restored 2026-12-14 (audit: setup line was
-        // dropped by the overhaul commit; product behavior unchanged).
+        // Even a previously expanded inspector must not own the Play surface.
         localStorage.setItem('cw.contextCollapsed', '0');
         const user = renderWorkspace();
+        expect(screen.queryByTestId('inspector-shell')).not.toBeInTheDocument();
         const button = await screen.findByRole('button', { name: /scenes/i });
         fireEvent.click(button);
         return user;

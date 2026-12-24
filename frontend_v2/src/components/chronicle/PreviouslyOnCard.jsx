@@ -2,10 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { BookOpen, Clock, EyeOff, MapPin, Sparkles, X } from 'lucide-react';
 import { chronicleApi } from '../../api/chronicleApi';
 
-export default function PreviouslyOnCard({ chatId, onDismiss, onOpenBookView }) {
+export default function PreviouslyOnCard({ chatId, view = 'play', onDismiss, onOpenBookView }) {
     const { data: recap } = useQuery({
-        queryKey: ['chronicle-recap', chatId],
-        queryFn: ({ signal }) => chronicleApi.getRecap(chatId, { signal }),
+        queryKey: ['chronicle-recap', chatId, view],
+        queryFn: ({ signal }) => chronicleApi.getRecap(chatId, { params: { view }, signal }),
         enabled: Boolean(chatId),
         staleTime: 60_000,
     });
@@ -45,7 +45,7 @@ export default function PreviouslyOnCard({ chatId, onDismiss, onOpenBookView }) 
                                 <MapPin size={11} /> {recap.location}
                             </span>
                         )}
-                        {recap.cutaway_count > 0 && (
+                        {view === 'director' && recap.cutaway_count > 0 && (
                             <span className="inline-flex items-center gap-1 text-[var(--atelier-warning)]">
                                 <EyeOff size={11} /> {recap.cutaway_count} off-screen {recap.cutaway_count === 1 ? 'cutaway' : 'cutaways'}
                             </span>

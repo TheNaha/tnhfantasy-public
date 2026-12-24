@@ -796,7 +796,7 @@ export default React.memo(function StoryContextPanel({
 
                 {/* TAB 4: TIMELINE */}
                 <div className={clsx("space-y-4", !showTab('timeline') && "hidden")}>
-                    <TimelineSpine kind="story" ownerId={activeStory?.id} />
+                    <TimelineSpine kind="story" view="director" ownerId={activeStory?.id} />
                 </div>
             </div>
         </>

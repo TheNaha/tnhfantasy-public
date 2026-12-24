@@ -20,12 +20,172 @@ from sqlmodel import Session, select
 
 from core.pipeline_limits import RAG_EPISODE_TOP, RAG_KEYWORD_CANDIDATES, RAG_RRF_TOP, RAG_VECTOR_CANDIDATES
 
-from core.entities import CharacterMemory, EmbeddingSpace, EmbeddingVector, LorebookEntry, TimelineEpisode
+from core.entities import (
+    Chat,
+    CharacterMemory,
+    EmbeddingSpace,
+    EmbeddingVector,
+    LorebookEntry,
+    MessageRole,
+    Timeline,
+    TimelineEpisode,
+)
 from infrastructure.logging import get_logger
 from services.embedding_service import get_embedding_service
 from services.reranker_service import get_reranker_service, reranker_config
 
 logger = get_logger("rag_spaces_service")
+
+
+from services.world_knowledge import (  # noqa: E402
+    catalog_allows_viewer as _catalog_allows_viewer,
+    catalog_ids as _catalog_ids,
+    message_is_excluded as _message_excluded_from_summary,
+)
+
+
+def _validated_audience(audience, catalog: dict | None) -> list[str] | None:
+    if not isinstance(audience, (list, tuple, set)):
+        return None
+    characters = _catalog_ids(catalog, "characters")
+    result: list[str] = []
+    for key in audience:
+        if not isinstance(key, str):
+            return None
+        key = key.strip()
+        if key in ("public", "persona"):
+            pass
+        elif key.startswith("character:") and key.removeprefix("character:"):
+            if catalog is not None and characters is None:
+                return None
+            if characters is not None and key.removeprefix("character:") not in characters:
+                return None
+        else:
+            return None
+        if key not in result:
+            result.append(key)
+    return result
+
+
+def _legacy_episode_is_safe(
+    session: Session,
+    episode: TimelineEpisode,
+    *,
+    viewer: str,
+    timeline_id: str | None,
+    catalog: dict | None,
+) -> bool:
+    """Legacy summaries have no occurrence scope; admit only verifiably public source history."""
+    from services.world_knowledge import allows, message_audience
+
+    active_timeline = session.get(Timeline, timeline_id) if timeline_id else None
+    if active_timeline is not None and active_timeline.forked_from_timeline_id:
+        return False
+    chat = session.get(Chat, episode.chat_id)
+    if chat is None or chat.active_branch_id is not None:
+        return False
+    source_timeline_id = episode.timeline_id or chat.timeline_id
+    source_timeline = session.get(Timeline, source_timeline_id) if source_timeline_id else None
+    if source_timeline is not None and source_timeline.forked_from_timeline_id:
+        return False
+
+    from services.chat_utils import history_at_head
+
+    characters = _catalog_ids(catalog, "characters")
+    offset = 0
+    turn = 0
+    verified = 0
+    page_size = 256
+    while turn < episode.turn_end:
+        page = history_at_head(
+            session,
+            chat,
+            branch_id=None,
+            viewer="director",
+            limit=page_size,
+            offset=offset,
+            tail=False,
+        )
+        if not page:
+            break
+        offset += len(page)
+        for message in page:
+            if message.role not in (MessageRole.USER, MessageRole.CHAR):
+                continue
+            turn += 1
+            if turn < episode.turn_start:
+                continue
+            if turn > episode.turn_end:
+                break
+            if _message_excluded_from_summary(message):
+                return False
+            try:
+                audience = message_audience(message)
+            except (AttributeError, TypeError):
+                return False
+            if not allows(audience, viewer):
+                return False
+            if characters is not None and (
+                message.character_id is not None
+                and message.character_id not in characters
+                or any(
+                    key.startswith("character:") and key.removeprefix("character:") not in characters
+                    for key in audience
+                )
+            ):
+                return False
+            verified += 1
+        if len(page) < page_size:
+            break
+    return verified == max(0, episode.turn_end - episode.turn_start + 1) and verified > 0
+
+
+def _episode_visible_to(
+    session: Session,
+    episode: TimelineEpisode,
+    *,
+    viewer: str | None,
+    catalog: dict | None,
+    timeline_id: str | None,
+) -> bool:
+    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
+        return False
+    if catalog and catalog.get("world_id") and episode.world_id and episode.world_id != catalog["world_id"]:
+        return False
+    active_timeline = session.get(Timeline, timeline_id) if timeline_id else None
+    if (
+        viewer is not None
+        and active_timeline is not None
+        and active_timeline.forked_from_timeline_id
+        and episode.timeline_id is not None
+        and episode.commit_seq is None
+    ):
+        return False
+    if episode.audience is not None and catalog is not None and _validated_audience(episode.audience, catalog) is None:
+        return False
+    if episode.audience is None:
+        if viewer is None:
+            return catalog is None
+        return _legacy_episode_is_safe(
+            session,
+            episode,
+            viewer=viewer,
+            timeline_id=timeline_id,
+            catalog=catalog,
+        )
+    if viewer is None:
+        return True
+    if viewer == "director":
+        return True
+    if not _catalog_allows_viewer(catalog, viewer):
+        return False
+    audience = _validated_audience(episode.audience, catalog)
+    if audience is None:
+        return False
+    from services.world_knowledge import allows
+
+    return allows(audience, viewer)
+
 
 # In-memory live progress tracker for background index rebuilds (keyed by space_id)
 _REBUILD_PROGRESS: dict[str, dict[str, Any]] = {}
@@ -247,23 +407,37 @@ def hybrid_rerank_lorebook_entries(
     space_id: str | None = None,
     skip_reranker: bool = False,
     timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
 ) -> tuple[list[LorebookEntry], dict[str, Any]]:
     """Hybrid RRF (pgvector active space + keyword) -> CPU CrossEncoder rerank for Lorebook entries."""
-    if not lorebook_ids or not (query or "").strip():
+    if not lorebook_ids or not (query or "").strip() or not _catalog_allows_viewer(catalog, viewer):
+        return [], {"used_space": None, "used_fallback": False, "reranked": False}
+    if catalog is not None and (
+        not isinstance(catalog, dict) or "lorebooks" not in catalog or "lorebook_entries" not in catalog
+    ):
+        return [], {"used_space": None, "used_fallback": False, "reranked": False}
+
+    catalog_lorebooks = _catalog_ids(catalog, "lorebooks")
+    if catalog_lorebooks is not None:
+        lorebook_ids = [lorebook_id for lorebook_id in lorebook_ids if lorebook_id in catalog_lorebooks]
+        if not lorebook_ids:
+            return [], {"used_space": None, "used_fallback": False, "reranked": False}
+    catalog_entry_ids = _catalog_ids(catalog, "lorebook_entries")
+    if catalog_entry_ids is not None and not catalog_entry_ids:
         return [], {"used_space": None, "used_fallback": False, "reranked": False}
 
     from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
 
     _ceilings = timeline_ancestry_ceilings(session, timeline_id) if timeline_id else None
-    all_entries = list(
-        session.exec(
-            select(LorebookEntry).where(
-                LorebookEntry.lorebook_id.in_(lorebook_ids),
-                LorebookEntry.enabled.is_(True),
-                timeline_visibility_clause(LorebookEntry, _ceilings),
-            )
-        ).all()
+    entries_stmt = select(LorebookEntry).where(
+        LorebookEntry.lorebook_id.in_(lorebook_ids),
+        LorebookEntry.enabled.is_(True),
+        timeline_visibility_clause(LorebookEntry, _ceilings),
     )
+    if catalog_entry_ids is not None:
+        entries_stmt = entries_stmt.where(LorebookEntry.id.in_(catalog_entry_ids))
+    all_entries = list(session.exec(entries_stmt).all())
     if not all_entries:
         return [], {"used_space": None, "used_fallback": False, "reranked": False}
 
@@ -335,21 +509,48 @@ def hybrid_rerank_episodes(
     timeline_id: str | None = None,
     query: str,
     limit: int = 3,
+    viewer: str | None = None,
+    catalog: dict | None = None,
 ) -> list[TimelineEpisode]:
     """Retrieve the most relevant past TimelineEpisodes using active embedding space + CPU reranker."""
-    if not (query or "").strip():
+    if not (query or "").strip() or limit <= 0 or not _catalog_allows_viewer(catalog, viewer):
         return []
     stmt = select(TimelineEpisode)
-    if timeline_id:
+    active_timeline_id = timeline_id
+    chat_owner = session.get(Chat, chat_id) if chat_id else None
+    if not active_timeline_id and chat_owner:
+        active_timeline_id = chat_owner.timeline_id
+    if viewer is not None and active_timeline_id is None and chat_owner and chat_owner.active_branch_id is not None:
+        return []
+    if active_timeline_id:
+        from sqlalchemy import and_, or_
+
         from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
 
-        _ep_ceilings = timeline_ancestry_ceilings(session, timeline_id)
+        _ep_ceilings = timeline_ancestry_ceilings(session, active_timeline_id)
         stmt = stmt.where(timeline_visibility_clause(TimelineEpisode, _ep_ceilings))
+        if chat_id:
+            scoped = [TimelineEpisode.timeline_id.in_(list(_ep_ceilings))]
+            scoped.append(and_(TimelineEpisode.timeline_id.is_(None), TimelineEpisode.chat_id == chat_id))
+            stmt = stmt.where(or_(*scoped))
+        else:
+            stmt = stmt.where(TimelineEpisode.timeline_id.in_(list(_ep_ceilings)))
     elif chat_id:
         stmt = stmt.where(TimelineEpisode.chat_id == chat_id)
     else:
         return []
-    episodes = list(session.exec(stmt.order_by(TimelineEpisode.turn_start.asc())).all())
+    episodes = list(session.exec(stmt.order_by(TimelineEpisode.turn_start.asc(), TimelineEpisode.id)).all())
+    episodes = [
+        episode
+        for episode in episodes
+        if _episode_visible_to(
+            session,
+            episode,
+            viewer=viewer,
+            catalog=catalog,
+            timeline_id=active_timeline_id,
+        )
+    ]
     if not episodes:
         return []
     if len(episodes) <= limit:

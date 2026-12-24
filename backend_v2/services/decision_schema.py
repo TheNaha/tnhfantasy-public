@@ -136,9 +136,9 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
     "gate_scene_tone": ("emotional_tone",),
     "gate_relationship_dynamic": ("relationship_status", "relationships_update", "affinity_delta"),
     "gate_character_outfit": ("character_outfit",),
-    "gate_current_activity": ("current_activity", "npc_whereabouts", "npc_schedule_overrides"),
+    "gate_current_activity": ("current_activity", "npc_whereabouts", "npc_schedule_overrides", "scene_character_ids"),
     "gate_physical_condition": ("physical_condition",),
-    "gate_inventory_or_items": ("inventory", "inventory_add", "inventory_remove"),
+    "gate_inventory_or_items": ("inventory", "inventory_add", "inventory_remove", "object_operations"),
     "gate_world_clock": ("story_time", "clock_day_delta", "clock_minutes_delta", "chronology_event"),
     "gate_location_or_scene": ("story_location", "location_states", "scene_extras"),
     "gate_weather_environment": ("weather",),
@@ -146,7 +146,7 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
     "gate_user_skills": ("user_skills_add",),
     "gate_durable_memory": ("new_memories",),
     "gate_lore_discovery": ("new_lore", "world_flags", "consequence_threads"),
-    "gate_quests_or_goals": ("quests_and_goals", "consequence_threads"),
+    "gate_quests_or_goals": ("quests_and_goals", "consequence_threads", "npc_plans"),
     "gate_social_status": ("social_status", "consequence_threads"),
     # Consolidated 4-domain System 1 switches (used by Laya Post-turn Reflex & Story Beat State Sync).
     "scene_and_time": (
@@ -176,6 +176,8 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
         "user_skills_add",
         "npc_whereabouts",
         "npc_schedule_overrides",
+        "scene_character_ids",
+        "object_operations",
         "lens_state",
     ),
     "world_and_memory": (
@@ -183,6 +185,7 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
         "new_lore",
         "world_flags",
         "consequence_threads",
+        "npc_plans",
         "factions",
         "quests_and_goals",
         "social_status",
@@ -978,7 +981,9 @@ def build_evaluated_questions_trace(
                 if triggered and pct < threshold_pct:
                     status_text = f"FIRED ({pct}% · override < {threshold_pct}%)"
                 else:
-                    status_text = f"FIRED ({pct}% ≥ {threshold_pct}%)" if triggered else f"IDLE ({pct}% < {threshold_pct}%)"
+                    status_text = (
+                        f"FIRED ({pct}% ≥ {threshold_pct}%)" if triggered else f"IDLE ({pct}% < {threshold_pct}%)"
+                    )
                 val = triggered
             else:
                 if key == "continue_chain":

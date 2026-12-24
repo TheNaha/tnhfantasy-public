@@ -37,15 +37,21 @@ def test_strip_reasoning_leak_cleans_tags_and_meta_preamble():
 def test_filter_messages_for_timeline_head_hides_erased_future_turns():
     base = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
     m1 = SimpleNamespace(id="m1", content="Start at Fog Wharf", created_at=base, message_metadata={})
-    m2 = SimpleNamespace(id="m2", content="Walked to Ledger Hall", created_at=base + timedelta(minutes=5), message_metadata={})
-    m3 = SimpleNamespace(id="m3", content="Defaulted at 13:33", created_at=base + timedelta(minutes=10), message_metadata={})
+    m2 = SimpleNamespace(
+        id="m2", content="Walked to Ledger Hall", created_at=base + timedelta(minutes=5), message_metadata={}
+    )
+    m3 = SimpleNamespace(
+        id="m3", content="Defaulted at 13:33", created_at=base + timedelta(minutes=10), message_metadata={}
+    )
     rw = SimpleNamespace(
         id="rw1",
         content="— time loop #1 —",
         created_at=base + timedelta(minutes=12),
         message_metadata={"timeline_rewind": {"target_message_id": "m1", "target_created_at": base.isoformat()}},
     )
-    m4 = SimpleNamespace(id="m4", content="New turn after rewind", created_at=base + timedelta(minutes=15), message_metadata={})
+    m4 = SimpleNamespace(
+        id="m4", content="New turn after rewind", created_at=base + timedelta(minutes=15), message_metadata={}
+    )
 
     filtered = filter_messages_for_timeline_head([m1, m2, m3, rw, m4])
     ids = [m.id for m in filtered]
@@ -272,8 +278,16 @@ async def test_world_pulse_skips_private_secrets_and_nonliving_rumors(session):
     session.add(world)
     session.flush()
     loc = Location(world_id=world.id, name="Cradle")
-    talia = Character(world_id=world.id, name="Talia", description="Guide", presence_kind="person", default_location="Cradle")
-    term = Character(world_id=world.id, name="Axiom Terminal", description="Console", presence_kind="interface", default_location="Cradle")
+    talia = Character(
+        world_id=world.id, name="Talia", description="Guide", presence_kind="person", default_location="Cradle"
+    )
+    term = Character(
+        world_id=world.id,
+        name="Axiom Terminal",
+        description="Console",
+        presence_kind="interface",
+        default_location="Cradle",
+    )
     session.add_all([loc, talia, term])
     session.flush()
     snap = {
@@ -291,7 +305,14 @@ async def test_world_pulse_skips_private_secrets_and_nonliving_rumors(session):
             }
         ],
     }
-    chat = Chat(name="Run", world_id=world.id, character_id=talia.id, location_id=loc.id, story_location="Cradle", state_snapshot=snap)
+    chat = Chat(
+        name="Run",
+        world_id=world.id,
+        character_id=talia.id,
+        location_id=loc.id,
+        story_location="Cradle",
+        state_snapshot=snap,
+    )
     session.add(chat)
     session.flush()
     tl = create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Run", initial_snapshot=snap)
@@ -302,8 +323,10 @@ async def test_world_pulse_skips_private_secrets_and_nonliving_rumors(session):
     assert "secretly hid" not in (msg.content or "")
     assert not any("Axiom Terminal" in r for r in res["rumor_spreads"])
     assert not any("Talia heard about 'Talia" in r for r in res["rumor_spreads"])
-    # Overdue thread escalated from local -> faction
-    th = res["consequence_threads"][0]
+    # Escalating an impact isn't a disclosure. Only the underlying life tracks the secret.
+    assert res["consequence_threads"] == []
+    session.refresh(chat)
+    th = chat.state_snapshot["consequence_threads"][0]
     assert th["status"] == "escalating"
     assert th["scope"] == "faction"
 
@@ -317,7 +340,9 @@ async def test_world_pulse_ripple_dedup_does_not_ping_pong(session):
     session.add(world)
     session.flush()
     loc = Location(world_id=world.id, name="Bazaar")
-    char = Character(world_id=world.id, name="Cassian", description="Broker", presence_kind="person", default_location="Bazaar")
+    char = Character(
+        world_id=world.id, name="Cassian", description="Broker", presence_kind="person", default_location="Bazaar"
+    )
     session.add_all([loc, char])
     session.flush()
     snap = {
@@ -333,7 +358,14 @@ async def test_world_pulse_ripple_dedup_does_not_ping_pong(session):
             }
         ],
     }
-    chat = Chat(name="Run", world_id=world.id, character_id=char.id, location_id=loc.id, story_location="Bazaar", state_snapshot=snap)
+    chat = Chat(
+        name="Run",
+        world_id=world.id,
+        character_id=char.id,
+        location_id=loc.id,
+        story_location="Bazaar",
+        state_snapshot=snap,
+    )
     session.add(chat)
     session.flush()
     tl = create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Run", initial_snapshot=snap)
@@ -366,7 +398,11 @@ async def test_handle_world_art_routes_location_character_map_cover(session):
     session.commit()
 
     await _handle_world_art(
-        {"id": "j1", "metadata": {"world_id": world.id, "art_kind": "cover"}, "outputs": [{"relative_path": "cover.png"}]},
+        {
+            "id": "j1",
+            "metadata": {"world_id": world.id, "art_kind": "cover"},
+            "outputs": [{"relative_path": "cover.png"}],
+        },
         session,
     )
     await _handle_world_art(
@@ -390,7 +426,11 @@ async def test_handle_world_art_routes_location_character_map_cover(session):
         session,
     )
     await _handle_world_art(
-        {"id": "j5", "metadata": {"world_id": world.id, "art_kind": "mystery"}, "outputs": [{"relative_path": "bad.png"}]},
+        {
+            "id": "j5",
+            "metadata": {"world_id": world.id, "art_kind": "mystery"},
+            "outputs": [{"relative_path": "bad.png"}],
+        },
         session,
     )
 
@@ -509,7 +549,11 @@ def test_merge_state_deltas_keeps_thread_scope_monotonic():
     }
     updated = merge_state_deltas(
         base,
-        {"consequence_threads": [{"id": "sweep", "summary": "Sweep doubled back", "scope": "local", "status": "active"}]},
+        {
+            "consequence_threads": [
+                {"id": "sweep", "summary": "Sweep doubled back", "scope": "local", "status": "active"}
+            ]
+        },
         day=23,
         phase="Vespers",
     )
@@ -532,7 +576,10 @@ def test_send_message_fate_roll_failure_seeds_thread_and_bumps_tension(session, 
         character_id=corva.id,
         additional_character_ids=[bell.id],
         story_location="Foundry",
-        state_snapshot={"world_clock": {"day": 1, "tick": 1080, "time_of_day": "Evening", "location": "Foundry"}, "scene_tension": 2.0},
+        state_snapshot={
+            "world_clock": {"day": 1, "tick": 1080, "time_of_day": "Evening", "location": "Foundry"},
+            "scene_tension": 2.0,
+        },
     )
     session.add(chat)
     session.commit()
@@ -563,8 +610,8 @@ def test_send_message_fate_roll_failure_seeds_thread_and_bumps_tension(session, 
     assert refreshed.state_snapshot["scene_tension"] == 2.6
     threads = refreshed.state_snapshot["consequence_threads"]
     assert len(threads) == 1
-    assert "Corva" in threads[0]["witnesses"]
-    assert "Bell" not in threads[0]["witnesses"]
+    assert set(threads[0]["witnesses"]) == {"persona", f"character:{corva.id}"}
+    assert f"character:{bell.id}" not in threads[0]["witnesses"]
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +636,13 @@ def test_rollback_clears_timeline_commit_message_id_fk(session, client):
     tl = create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Run")
     t0 = datetime.now(timezone.utc)
     m1 = Message(chat_id=chat.id, role=MessageRole.USER, content="Hello", created_at=t0, updated_at=t0)
-    m2 = Message(chat_id=chat.id, role=MessageRole.CHAR, content="Reply", created_at=t0 + timedelta(seconds=5), updated_at=t0 + timedelta(seconds=5))
+    m2 = Message(
+        chat_id=chat.id,
+        role=MessageRole.CHAR,
+        content="Reply",
+        created_at=t0 + timedelta(seconds=5),
+        updated_at=t0 + timedelta(seconds=5),
+    )
     session.add_all([m1, m2])
     session.flush()
     commit = TimelineCommit(
@@ -658,7 +711,9 @@ async def test_queue_missing_art_passes_negative_prompt(session, monkeypatch):
     session.add(Character(world_id=world.id, name="Shen", description="One-armed master", presence_kind="person"))
     session.commit()
 
-    await queue_missing_art(session, world, include_cover=True, include_map=True, include_locations=True, include_characters=True)
+    await queue_missing_art(
+        session, world, include_cover=True, include_map=True, include_locations=True, include_characters=True
+    )
     by_kind = {c["extra_metadata"]["art_kind"]: c for c in captured}
     assert "multi-panel" in (by_kind["character"].get("negative_prompt") or "")
     assert "split screen" in (by_kind["character"].get("negative_prompt") or "")
@@ -697,7 +752,9 @@ async def test_queue_missing_art_uses_portrait_defaults_and_tag_style(session, m
     )
     session.commit()
 
-    await queue_missing_art(session, world, include_cover=True, include_map=False, include_locations=False, include_characters=True)
+    await queue_missing_art(
+        session, world, include_cover=True, include_map=False, include_locations=False, include_characters=True
+    )
     by_kind = {c["extra_metadata"]["art_kind"]: c for c in captured}
     portrait = by_kind["character"]
     assert portrait["width"] == 832
@@ -724,8 +781,18 @@ async def test_regenerate_builds_context_before_deleting_tail(session, monkeypat
     chat = Chat(name="Lock Order Test", chat_type="chat")
     session.add(chat)
     session.flush()
-    u = Message(chat_id=chat.id, role=MessageRole.USER, content="Hello", created_at=datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc))
-    a = Message(chat_id=chat.id, role=MessageRole.CHAR, content="Hi there", created_at=datetime(2026, 1, 1, 10, 1, tzinfo=timezone.utc))
+    u = Message(
+        chat_id=chat.id,
+        role=MessageRole.USER,
+        content="Hello",
+        created_at=datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc),
+    )
+    a = Message(
+        chat_id=chat.id,
+        role=MessageRole.CHAR,
+        content="Hi there",
+        created_at=datetime(2026, 1, 1, 10, 1, tzinfo=timezone.utc),
+    )
     session.add(u)
     session.add(a)
     session.commit()
@@ -840,7 +907,9 @@ def test_reranker_and_embedding_caches_avoid_recompute(monkeypatch):
         return [[0.5, 0.25]]
 
     monkeypatch.setattr(emb, "generate_remote_embeddings", _fake_remote)
-    space = SimpleNamespace(backend="openai_compatible", provider_id="omniroute", model_name="gemini/gemini-embedding-2")
+    space = SimpleNamespace(
+        backend="openai_compatible", provider_id="omniroute", model_name="gemini/gemini-embedding-2"
+    )
     r1 = emb.embed_for_space(None, space, ["same remote query"])
     r2 = emb.embed_for_space(None, space, ["same remote query"])
     assert r1 == r2 == [[0.5, 0.25]]
@@ -917,12 +986,26 @@ async def test_write_chat_reply_prefers_actual_provider_id(session):
     assert msg.message_metadata["finish_reason"] == "stop"
 
 
-def test_time_jump_message_avoids_double_prefix_and_clip_boundary():
-    from pathlib import Path
+def test_time_jump_message_avoids_double_prefix_and_clip_boundary(session, client):
+    from sqlmodel import select
+    from core.entities import Chat, Message, World
+    from services.timeline_service import create_timeline
 
-    src = (Path(__file__).resolve().parents[1] / "api" / "routes" / "world_vault" / "timelines.py").read_text()
-    assert 'if _tj_summary.lower().startswith("time jump")' in src
-    assert '_seed_lines.append(_body[:500])' not in src
+    world = World(name="Moonrise")
+    session.add(world)
+    session.flush()
+    chat = Chat(world_id=world.id, name="Clifftop")
+    session.add(chat)
+    session.flush()
+    tl = create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name=chat.name)
+    session.commit()
+    summary = "Time jump: until the bells ring"
+    response = client.post(f"/api/v2/timelines/{tl.id}/time-jump", json={"day": 10, "tick": 1, "summary": summary})
+    assert response.status_code == 200, response.text
+    marker = session.exec(select(Message).where(Message.chat_id == chat.id)).one()
+    assert marker.content.lower().count("time jump") == 1
+    assert "until the bells ring" in marker.content
+    assert marker.message_metadata["timeline_time_jump"]["commit_id"] == response.json()["commit_id"]
 
 
 def test_seed_initial_state_snapshot_derives_phase_from_start_tick(session):
@@ -991,7 +1074,8 @@ def test_consequence_threads_dedup_similar_clues():
     assert len(threads) == 1
     assert threads[0]["id"] == "star_recovered"
     assert threads[0]["status"] == "escalating"
-    assert set(threads[0]["witnesses"]) == {"Countess Nadia Volkov", "Clara Osei", "Conductor Henri Moreau"}
+    # Reporting the same clue later does not make the reporter an original witness.
+    assert set(threads[0]["witnesses"]) == {"Countess Nadia Volkov", "Clara Osei"}
 
 
 def test_updater_snaps_mashup_location_and_suppresses_phantom_day_delta(session):
@@ -1031,11 +1115,13 @@ def test_updater_snaps_mashup_location_and_suppresses_phantom_day_delta(session)
         session,
         chat_id=chat.id,
         character_id=None,
-        raw_text=json.dumps({
-            "story_location": "Baggage Van — The Gilded Pheasant",
-            "clock_day_delta": 1,
-            "clock_minutes_delta": 10,
-        }),
+        raw_text=json.dumps(
+            {
+                "story_location": "Baggage Van — The Gilded Pheasant",
+                "clock_day_delta": 1,
+                "clock_minutes_delta": 10,
+            }
+        ),
         triggered_gates=["gate_location_or_scene", "gate_world_clock"],
     )
     session.refresh(chat)
@@ -1043,9 +1129,7 @@ def test_updater_snaps_mashup_location_and_suppresses_phantom_day_delta(session)
     assert chat.location_id == loc_van.id
     assert chat.state_snapshot["world_clock"]["day"] == 1
     assert chat.state_snapshot["world_clock"]["tick"] == 430
-    locs = session.exec(
-        __import__("sqlmodel").select(Location).where(Location.world_id == world.id)
-    ).all()
+    locs = session.exec(__import__("sqlmodel").select(Location).where(Location.world_id == world.id)).all()
     assert len(locs) == 1
 
 
@@ -1096,11 +1180,13 @@ def test_updater_suppresses_stale_backwards_tick_day_bump(session):
         session,
         chat_id=chat.id,
         character_id=None,
-        raw_text=json.dumps({
-            "clock_day_delta": 1,
-            "clock_tick": 385,
-            "clock_minutes_delta": 5,
-        }),
+        raw_text=json.dumps(
+            {
+                "clock_day_delta": 1,
+                "clock_tick": 385,
+                "clock_minutes_delta": 5,
+            }
+        ),
         triggered_gates=["gate_world_clock"],
     )
     session.refresh(chat)
@@ -1114,11 +1200,13 @@ def test_updater_suppresses_stale_backwards_tick_day_bump(session):
         session,
         chat_id=chat.id,
         character_id=None,
-        raw_text=json.dumps({
-            "clock_day_delta": 1,
-            "clock_tick": 30,
-            "clock_minutes_delta": 90,
-        }),
+        raw_text=json.dumps(
+            {
+                "clock_day_delta": 1,
+                "clock_tick": 30,
+                "clock_minutes_delta": 90,
+            }
+        ),
         triggered_gates=["gate_world_clock"],
     )
     session.refresh(chat)

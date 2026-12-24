@@ -13,6 +13,8 @@ import tiktoken
 from cachetools import TTLCache
 from core.entities import (
     Character,
+    Chat,
+    Lorebook,
     Location,
     LorebookEntry,
     MessageKind,
@@ -20,6 +22,7 @@ from core.entities import (
     Persona,
     Scenario,
     Story,
+    World,
 )
 from sqlmodel import Session, select
 
@@ -38,22 +41,34 @@ CONTEXT_OUTPUT_HEADROOM = 2048
 
 
 def default_context_budget(kind: str = "chat_reply", session=None, *, target=None) -> int:
-    """The token budget for a context of this kind.
-
-    With a `session`, the budget follows the model the resolver actually
-    picks for the kind and that model's known capability (context window),
-    falling back to the global `ai.maxContextTokens` only when the window is
-    unknown. Without a session, today's router read is preserved.
-    """
+    """The token budget for this context, using its resolved model when available."""
     if session is not None:
         try:
-            from services.llm_config import effective_limits
+            from services.llm_config import ResolvedLLMTarget, effective_limits, resolve_llm_target
 
-            return effective_limits(session, kind, target=target)["context_budget"]
+            entity_limits = {}
+            effective_target = target
+            if target is not None and not isinstance(target, ResolvedLLMTarget):
+                model_id = getattr(target, "llm_model", None)
+                provider_id = getattr(target, "llm_provider_id", None)
+                fallbacks = getattr(target, "llm_fallback_targets", None) or []
+                pin = (
+                    {"model_id": model_id, "provider_id": provider_id, "fallbacks": fallbacks}
+                    if isinstance(model_id, str) and model_id.strip()
+                    else None
+                )
+                effective_target = resolve_llm_target(kind, session, pin=pin)
+                max_context_tokens = getattr(target, "max_context_tokens", None)
+                if isinstance(max_context_tokens, int) and max_context_tokens > 0:
+                    entity_limits["max_context_tokens"] = max_context_tokens
+            return effective_limits(
+                session,
+                kind,
+                target=effective_target,
+                entity_samplers=entity_limits,
+            )["context_budget"]
         except Exception as exc:
-            # A session was supplied but resolution failed: use the safe
-            # default rather than sizing to a different (router) model.
-            logger.warning("resolver_context_budget_failed", kind=kind, error=str(exc))
+            logger.warning("resolver_context_budget_failed kind=%s error=%s", kind, str(exc))
             return DEFAULT_MAX_TOKENS
     try:
         from services.llm_router import get_router
@@ -64,7 +79,7 @@ def default_context_budget(kind: str = "chat_reply", session=None, *, target=Non
         if ctx > 0:
             return max(ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
     except Exception as exc:
-        logger.warning("default_context_budget_failed", kind=kind, error=str(exc))
+        logger.warning("default_context_budget_failed kind=%s error=%s", kind, str(exc))
     return DEFAULT_MAX_TOKENS
 
 
@@ -705,6 +720,11 @@ def build_system_prompt_sections(
     user_directive: str | None = None,
     skip_reranker: bool = False,
     active_timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
+    public_cast: list[dict[str, Any]] | None = None,
+    cutaway_character_ids: list[str] | None = None,
+    cutaway_location_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Build the ordered list of system-prompt sections that make up a chat context.
@@ -754,23 +774,196 @@ def build_system_prompt_sections(
     behaves exactly as before.
     """
     sections: list[dict[str, Any]] = []
+    source_snapshot = state_snapshot if isinstance(state_snapshot, dict) else {}
+    catalog = _context_catalog(session, world_id, source_snapshot, active_timeline_id, catalog)
+    explicit_viewer = viewer is not None
+    if viewer is None:
+        if active_character_id:
+            viewer = f"character:{active_character_id}"
+        elif character_id:
+            viewer = f"character:{character_id}"
+        elif character is not None and not characters and not active_timeline_id:
+            viewer = f"character:{getattr(character, 'id', '')}"
+        else:
+            viewer = "persona"
+    if viewer not in ("persona", "director") and not (
+        isinstance(viewer, str) and viewer.startswith("character:") and viewer.removeprefix("character:")
+    ):
+        from core.exceptions import ValidationError
 
-    chars_to_process = characters if characters is not None else ([character] if character else [])
-    primary_char = chars_to_process[0] if chars_to_process else (character if character else None)
+        raise ValidationError("Unknown world-knowledge viewer.", field="viewer")
+    if cutaway_character_ids is not None:
+        viewer = "persona"
+        state_snapshot = _context_snapshot(
+            session,
+            source_snapshot,
+            viewer=viewer,
+            catalog=catalog,
+            world_id=world_id,
+            timeline_id=active_timeline_id,
+            cutaway_character_ids=cutaway_character_ids,
+            cutaway_location_id=cutaway_location_id,
+        )
+    else:
+        state_snapshot = _context_snapshot(
+            session,
+            source_snapshot,
+            viewer=viewer,
+            catalog=catalog,
+            world_id=world_id,
+            timeline_id=active_timeline_id,
+        )
 
-    active_char = None
-    if active_character_id:
-        for c in chars_to_process:
-            if c.id == active_character_id:
-                active_char = c
-                break
+    if active_timeline_id:
+        catalog_locations = catalog.get("locations") if isinstance(catalog, dict) else None
+        if not isinstance(catalog_locations, dict):
+            location_ids = [
+                value
+                for value in (location_ids or [])
+                if _context_location_allowed(session, value, catalog, world_id, active_timeline_id)
+            ]
+            if not _context_location_allowed(session, location_id, catalog, world_id, active_timeline_id):
+                location_id = None
+        else:
+            location_ids = [
+                value
+                for value in (location_ids or [])
+                if _context_location_allowed(session, value, catalog, world_id, active_timeline_id)
+            ]
+            if not _context_location_allowed(session, location_id, catalog, world_id, active_timeline_id):
+                location_id = None
+        if lorebook_ids is not None:
+            lorebook_ids = _filter_context_lorebooks(session, lorebook_ids, catalog, world_id, active_timeline_id)
+    raw_characters = list(characters or [])
+    if character is not None and all(
+        getattr(row, "id", None) != getattr(character, "id", None) for row in raw_characters
+    ):
+        raw_characters.insert(0, character)
+    if active_timeline_id:
+        raw_characters = [
+            row
+            for row in raw_characters
+            if _context_character_allowed(session, row, catalog, world_id, active_timeline_id)
+        ]
+        catalog_characters = catalog.get("characters") if isinstance(catalog, dict) else None
+        if isinstance(catalog_characters, dict):
+            raw_characters = [catalog_characters.get(getattr(row, "id", None), row) for row in raw_characters]
+    raw_by_id = {getattr(row, "id", None): row for row in raw_characters if getattr(row, "id", None)}
+    if active_timeline_id and public_cast is not None:
+        catalog_character_ids = (
+            set(catalog.get("characters", {})) if isinstance(catalog.get("characters"), dict) else set()
+        )
+        allowed_cast = []
+        for row in public_cast:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            actor_id = row["id"]
+            actor = raw_by_id.get(actor_id) or (session.get(Character, actor_id) if session is not None else None)
+            if (
+                actor_id in raw_by_id
+                or actor_id in catalog_character_ids
+                or (
+                    actor is not None
+                    and _context_character_allowed(session, actor, catalog, world_id, active_timeline_id)
+                )
+            ):
+                allowed_cast.append(row)
+        public_cast = allowed_cast
+    public_cast_ids = {row.get("id") for row in (public_cast or []) if isinstance(row, dict) and row.get("id")}
+    if cutaway_character_ids is not None and any(
+        cid not in raw_by_id and cid not in public_cast_ids for cid in cutaway_character_ids
+    ):
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Cutaway cast is unavailable in this life.", field="action")
+    selected_id = None
+    if cutaway_character_ids is not None:
+        chars_to_process = []
+        primary_char = None
+        if public_cast is None:
+            public_cast = [
+                _public_cast_entry(raw_by_id[cid])
+                for cid in dict.fromkeys(cutaway_character_ids)
+                if cid in raw_by_id
+                and _context_character_allowed(session, raw_by_id[cid], catalog, world_id, active_timeline_id)
+            ]
+    elif viewer == "director":
+        if active_character_id:
+            selected_id = _select_context_actor(
+                session,
+                owner=None,
+                workspace="chat",
+                characters=raw_characters,
+                snapshot=source_snapshot,
+                catalog=catalog,
+                world_id=world_id,
+                timeline_id=active_timeline_id,
+                active_character_id=active_character_id,
+                viewer=viewer,
+                cutaway_character_ids=None,
+            )
+        chars_to_process = [
+            _context_copy_character(
+                row, strip_opening=bool(active_timeline_id or source_snapshot.get("opening_context"))
+            )
+            for row in raw_characters
+        ]
+        primary_char = chars_to_process[0] if chars_to_process else None
+    elif active_character_id or viewer.startswith("character:"):
+        selected_id = _select_context_actor(
+            session,
+            owner=None,
+            workspace="chat",
+            characters=raw_characters,
+            snapshot=source_snapshot,
+            catalog=catalog,
+            world_id=world_id,
+            timeline_id=active_timeline_id,
+            active_character_id=active_character_id,
+            viewer=viewer,
+            cutaway_character_ids=None,
+        )
+        selected = raw_by_id.get(selected_id)
+        if selected is None and selected_id and session is not None:
+            selected = session.get(Character, selected_id)
+        if selected is None:
+            _reject_absent_speaker()
+        active_character_id = selected_id
+        chars_to_process = [
+            _context_copy_character(
+                selected, strip_opening=bool(active_timeline_id or source_snapshot.get("opening_context"))
+            )
+        ]
+        primary_char = chars_to_process[0]
+        if public_cast is None:
+            present_ids = source_snapshot.get("scene_character_ids") or []
+            public_cast = [
+                _public_cast_entry(raw_by_id[cid])
+                for cid in dict.fromkeys(present_ids)
+                if cid in raw_by_id and cid != selected_id
+            ]
+    elif not explicit_viewer and not active_timeline_id:
+        chars_to_process = raw_characters
+        primary_char = chars_to_process[0] if chars_to_process else None
+    elif viewer == "persona":
+        chars_to_process = []
+        primary_char = None
+        if public_cast is None:
+            present_ids = source_snapshot.get("scene_character_ids") or []
+            public_cast = [_public_cast_entry(raw_by_id[cid]) for cid in dict.fromkeys(present_ids) if cid in raw_by_id]
+    else:
+        chars_to_process = raw_characters
+        primary_char = chars_to_process[0] if chars_to_process else None
+
+    active_char = (
+        next((row for row in chars_to_process if getattr(row, "id", None) == selected_id), None)
+        if selected_id
+        else None
+    )
 
     if active_char:
         _speaker_name = active_char.name or active_char.id
-        _other_names = [
-            c.name for c in chars_to_process
-            if c is not active_char and getattr(c, "name", None)
-        ]
+        _other_names = [c.name for c in chars_to_process if c is not active_char and getattr(c, "name", None)]
         _no_bleed = (
             f" Do NOT speak as, prefix with, or mimic the first-person voice of {', '.join(_other_names)}."
             if _other_names
@@ -834,6 +1027,45 @@ def build_system_prompt_sections(
                 }
             )
 
+    if public_cast:
+        cast_lines = []
+        for row in public_cast[:12]:
+            if not isinstance(row, dict) or not row.get("name"):
+                continue
+            description = " ".join(str(row.get("summary") or row.get("description") or "").split())
+            role = str(row.get("role_function") or "").strip()
+            detail = description[:400].rstrip()
+            if role:
+                detail = f"{detail} ({role})" if detail else role
+            cast_lines.append(f"- {row['name']}: {detail}" if detail else f"- {row['name']}")
+        if cast_lines:
+            sections.append(
+                {
+                    "key": "public_present_cast",
+                    "label": "Public descriptions of present company",
+                    "content": "[Present Company — Public Details]\n" + "\n".join(cast_lines),
+                    "source": "world_state",
+                }
+            )
+
+    if cutaway_character_ids is not None:
+        cutaway_location = (catalog.get("locations") or {}).get(cutaway_location_id)
+        cast_names = [row.get("name") for row in (public_cast or []) if isinstance(row, dict) and row.get("name")]
+        location_label = getattr(cutaway_location, "name", None)
+        lines = ["[Meanwhile — Separate Scene]", f"Location: {location_label or 'Unlinked location'}"]
+        lines.append("Present participants: " + (", ".join(cast_names) if cast_names else "none confirmed"))
+        lines.append(
+            "Use only facts and history shared by all present participants. This scene is not witnessed by the persona "
+            "unless a later visible event discloses it; it does not relocate the persona or replace the foreground scene."
+        )
+        sections.append(
+            {
+                "key": "cutaway_scope",
+                "label": "Meanwhile — common knowledge",
+                "content": "\n".join(lines),
+                "source": "world_state",
+            }
+        )
     # The agent variant overlay — the sub-variant Laya selected for this beat.
     #
     # It sits directly after the character block because it is a character
@@ -961,6 +1193,7 @@ def build_system_prompt_sections(
 
         _q_vec = _try_embedding(_query_text) if (rag_enabled() and _query_text and _is_postgres(session)) else None
 
+        _lorebook_retrieval_failed = False
         try:
             from services.rag_pipeline import search_lorebook_entries
 
@@ -973,8 +1206,10 @@ def build_system_prompt_sections(
                 q_vec_computed=True,
                 skip_reranker=skip_reranker,
                 timeline_id=active_timeline_id,
+                **({"viewer": viewer, "catalog": catalog} if active_timeline_id else {}),
             )
         except Exception as _lb_err:
+            _lorebook_retrieval_failed = True
             logger.warning("lorebook_injection_failed: %s", str(_lb_err))
             # Absolute fallback: search the lorebooks directly, when the
             # semantic search itself is what broke.
@@ -1020,6 +1255,32 @@ def build_system_prompt_sections(
                     continue
                 _filtered_entries.append(e)
             entries = _filtered_entries
+
+        if active_timeline_id:
+            allowed_books = set(lorebook_ids)
+            canonical_entries = catalog.get("lorebook_entries") if isinstance(catalog, dict) else None
+            if not isinstance(canonical_entries, dict):
+                entries = []
+            else:
+                from services.timeline_service import timeline_ancestry_ceilings
+
+                visible_timelines = set(timeline_ancestry_ceilings(session, active_timeline_id))
+                entries = [
+                    entry
+                    for entry in entries
+                    if getattr(entry, "lorebook_id", None) in allowed_books
+                    and (
+                        getattr(entry, "timeline_id", None) is None
+                        and getattr(entry, "id", None) in canonical_entries
+                        or getattr(entry, "timeline_id", None) in visible_timelines
+                    )
+                ]
+            if cutaway_character_ids is not None or _lorebook_retrieval_failed:
+                entries = [
+                    entry
+                    for entry in entries
+                    if getattr(entry, "timeline_id", None) is None and getattr(entry, "id", None) in canonical_entries
+                ]
 
         if entries:
             capped_lines: list[str] = []
@@ -1102,15 +1363,18 @@ def build_system_prompt_sections(
             _loc_hint = state_snapshot["world_clock"].get("location")
         _loc_hint = str(_loc_hint or story_location or "").strip()
         if _loc_hint and _resolved_world_id:
-            _matched_loc = session.exec(
-                select(Location).where(Location.world_id == _resolved_world_id)
-            ).all()
+            _matched_loc = session.exec(select(Location).where(Location.world_id == _resolved_world_id)).all()
             _loc_hint_low = _loc_hint.lower()
+            if active_timeline_id:
+                _catalog_locations = catalog.get("locations") if isinstance(catalog, dict) else None
+                _matched_loc = [
+                    row for row in _matched_loc if isinstance(_catalog_locations, dict) and row.id in _catalog_locations
+                ]
             for _cand in _matched_loc:
                 if _cand.name and _cand.name.strip().lower() == _loc_hint_low:
                     _active_loc_id = _cand.id
                     break
-        if not _active_loc_id and isinstance(location_ids, list) and location_ids:
+        if not _active_loc_id and not active_timeline_id and isinstance(location_ids, list) and location_ids:
             _active_loc_id = location_ids[0]
     if session is not None and (_active_loc_id or _resolved_world_id):
         try:
@@ -1124,22 +1388,50 @@ def build_system_prompt_sections(
                     if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("world_clock"), dict)
                     else {}
                 )
+                _presence_characters = catalog.get("characters") if isinstance(catalog, dict) else None
+                _presence_locations = catalog.get("locations") if isinstance(catalog, dict) else None
                 _world_pres = resolve_world_presence(
                     session,
                     _eff_wid,
                     tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
                     phase=_wc.get("time_of_day") or story_time,
                     state_snapshot=state_snapshot if isinstance(state_snapshot, dict) else None,
+                    characters=list(_presence_characters.values())
+                    if isinstance(_presence_characters, dict)
+                    else ([] if active_timeline_id else None),
+                    locations=list(_presence_locations.values())
+                    if isinstance(_presence_locations, dict)
+                    else ([] if active_timeline_id else None),
                 )
                 _phase_lbl = _wc.get("time_of_day") or story_time or "Now"
-                _present = (
-                    _world_pres.get("by_location", {}).get(_loc_row.id, [])
-                    if _loc_row is not None
-                    else []
-                )
+                _present = _world_pres.get("by_location", {}).get(_loc_row.id, []) if _loc_row is not None else []
+                if viewer != "director" and (active_timeline_id or "scene_character_ids" in state_snapshot):
+                    confirmed_ids = set(state_snapshot.get("scene_character_ids") or [])
+                    catalog_characters = catalog.get("characters") if isinstance(catalog, dict) else None
+                    _present = [
+                        card
+                        for card in _present
+                        if card.get("character_id") in confirmed_ids
+                        and (
+                            not active_timeline_id
+                            or isinstance(catalog_characters, dict)
+                            and card.get("character_id") in catalog_characters
+                        )
+                    ]
                 _main_here = [p for p in _present if p.get("cast_tier") != "role"]
                 _role_here = [p for p in _present if p.get("cast_tier") == "role"]
-                _bound_ifaces = _world_pres.get("user_bound_interfaces") or []
+                _bound_ifaces = (
+                    _world_pres.get("user_bound_interfaces") or []
+                    if viewer in ("persona", "director") and cutaway_character_ids is None
+                    else []
+                )
+                if active_timeline_id and viewer != "director":
+                    _bound_ifaces = [
+                        card
+                        for card in _bound_ifaces
+                        if isinstance(catalog.get("characters"), dict)
+                        and card.get("character_id") in catalog["characters"]
+                    ]
 
                 _pres_blocks: list[str] = []
                 if _loc_row is not None and _main_here:
@@ -1182,8 +1474,14 @@ def build_system_prompt_sections(
                 _w_row = session.get(_WorldEntity, _eff_wid)
                 if _w_row is not None and not _w_row.is_shared_bucket:
                     _lenses = infer_world_simulation_lenses(_w_row, characters or ([character] if character else []))
-                    _tone = (_w_row.art_prompts or {}).get("world_tone") if isinstance(getattr(_w_row, "art_prompts", None), dict) else None
-                    if isinstance(_tone, dict) and any(_tone.get(k) for k in ("register", "humor_level", "style_note", "forbidden_anachronisms")):
+                    _tone = (
+                        (_w_row.art_prompts or {}).get("world_tone")
+                        if isinstance(getattr(_w_row, "art_prompts", None), dict)
+                        else None
+                    )
+                    if isinstance(_tone, dict) and any(
+                        _tone.get(k) for k in ("register", "humor_level", "style_note", "forbidden_anachronisms")
+                    ):
                         _tone_lines = []
                         if _tone.get("register"):
                             _tone_lines.append(f"Register: {_tone['register']}")
@@ -1311,7 +1609,9 @@ def build_system_prompt_sections(
 
         loc_states = normalize_location_states(state_snapshot)
         if loc_states:
-            cur_loc_key = str(story_location or (clock.get("location") if isinstance(clock, dict) else "") or "").strip().lower()
+            cur_loc_key = (
+                str(story_location or (clock.get("location") if isinstance(clock, dict) else "") or "").strip().lower()
+            )
             loc_notes = []
             for key, st in loc_states.items():
                 if key == cur_loc_key or len(loc_notes) < 3:
@@ -1322,7 +1622,9 @@ def build_system_prompt_sections(
 
         world_flags = normalize_world_flags(state_snapshot)
         if world_flags:
-            flag_lines = [f.get("summary") or f.get("key") for f in world_flags[-5:] if f.get("summary") or f.get("key")]
+            flag_lines = [
+                f.get("summary") or f.get("key") for f in world_flags[-5:] if f.get("summary") or f.get("key")
+            ]
             if flag_lines:
                 snap_lines.append("Active World Consequences: " + " ; ".join(flag_lines))
 
@@ -1331,7 +1633,8 @@ def build_system_prompt_sections(
         if world_id:
             _existing_flag_keys = {str(f.get("key") or "").lower() for f in world_flags}
             _shared = [
-                f for f in shared_world_flags(session, world_id, exclude_timeline_id=active_timeline_id)
+                f
+                for f in shared_world_flags(session, world_id, exclude_timeline_id=active_timeline_id)
                 if str(f.get("key") or "").lower() not in _existing_flag_keys
             ]
             if _shared:
@@ -1342,38 +1645,8 @@ def build_system_prompt_sections(
 
         threads = [t for t in normalize_consequence_threads(state_snapshot) if t.get("status") != "resolved"]
         if threads:
-            active_cast_names = {
-                str(n).strip().lower()
-                for n in (
-                    ([character.name] if character is not None and getattr(character, "name", None) else [])
-                    + [getattr(c, "name", None) for c in (characters or []) if getattr(c, "name", None)]
-                )
-                if n
-            }
-            known_lines: list[str] = []
-            secret_lines: list[str] = []
-            for t in threads[-6:]:
-                witnesses = [str(w).strip() for w in (t.get("witnesses") or []) if str(w).strip()]
-                known_by = [str(w).strip() for w in (t.get("known_by") or []) if str(w).strip()]
-                knower_list = list(dict.fromkeys(known_by + witnesses))
-                knower_lc = {w.lower() for w in knower_list}
-                is_cutaway_secret = str(t.get("visibility") or "").lower() == "offscreen_cutaway"
-                base = f"[{t['scope']}/{t['status']}] {t['summary']}" + (
-                    f" (known by: {', '.join(knower_list[:3])})" if knower_list else ""
-                )
-                is_public = (not is_cutaway_secret) and (t.get("scope") == "world" or not knower_lc)
-                is_witnessed = bool(active_cast_names and (active_cast_names & knower_lc))
-                if is_witnessed or (is_public and not is_cutaway_secret) or (not active_cast_names and not is_cutaway_secret):
-                    known_lines.append(base)
-                else:
-                    secret_lines.append(base)
-            if known_lines:
-                snap_lines.append("Active Consequence Threads & Rumors (known/public): " + " | ".join(known_lines))
-            if secret_lines:
-                snap_lines.append(
-                    "Unwitnessed Off-Screen Secrets (DO NOT let present characters know these unless directly told or discovered): "
-                    + " | ".join(secret_lines)
-                )
+            thread_lines = [f"[{t['scope']}/{t['status']}] {t['summary']}" for t in threads[-6:]]
+            snap_lines.append("Active Consequence Threads (visible to this viewer): " + " | ".join(thread_lines))
 
         # Narrative POV & present-witness guard: prevents newly arrived NPCs
         # from referencing whispered/pre-arrival secrets and stops 3rd->1st POV drift.
@@ -1397,8 +1670,7 @@ def build_system_prompt_sections(
         extras = normalize_scene_extras(state_snapshot)
         if extras:
             extra_lines = [
-                f"{e['name']} ({e['role']})" + (f" — {e['vibe']}" if e.get("vibe") else "")
-                for e in extras[:6]
+                f"{e['name']} ({e['role']})" + (f" — {e['vibe']}" if e.get("vibe") else "") for e in extras[:6]
             ]
             snap_lines.append("Transient Scene Extras (ephemeral to this scene): " + ", ".join(extra_lines))
 
@@ -1486,7 +1758,17 @@ def build_system_prompt_sections(
     # Inject the linked Location entity's description into the system prompt
     # so the LLM has rich sensory details about the setting.
     if location_id:
-        location = session.get(Location, location_id)
+        location_map = catalog.get("locations") if isinstance(catalog, dict) else None
+        if active_timeline_id and isinstance(location_map, dict):
+            location = location_map.get(location_id)
+            if location is None and _context_location_allowed(
+                session, location_id, catalog, world_id, active_timeline_id
+            ):
+                location = session.get(Location, location_id)
+        elif active_timeline_id:
+            location = None
+        else:
+            location = session.get(Location, location_id)
         if location:
             loc_parts = [f"[Location: {location.name}]"]
             if location.description:
@@ -1514,7 +1796,14 @@ def build_system_prompt_sections(
         # right place to drop the overlap.
         extra_ids = [lid for lid in location_ids if lid != location_id]
         if extra_ids:
-            locations = session.exec(select(Location).where(Location.id.in_(extra_ids))).all()
+            if active_timeline_id:
+                location_map = catalog.get("locations") if isinstance(catalog, dict) else None
+                if isinstance(location_map, dict):
+                    locations = [location_map[lid] for lid in extra_ids if lid in location_map]
+                else:
+                    locations = []
+            else:
+                locations = session.exec(select(Location).where(Location.id.in_(extra_ids))).all()
             if locations:
                 # Compact 1-line atlas index for non-active locations so we don't dump
                 # 6,000+ tokens of other locations' full essays into the dynamic tail.
@@ -1556,6 +1845,8 @@ def build_system_prompt_sections(
             }
         )
 
+    if active_timeline_id and viewer != "director":
+        story_memory = None
     if story_memory:
         sections.append(
             {
@@ -1578,8 +1869,25 @@ def build_system_prompt_sections(
 
     if story_character_ids:
         characters_content = []
-        chars = session.exec(select(Character).where(Character.id.in_(story_character_ids))).all()
-        char_map = {c.id: c for c in chars}
+        chars = (
+            session.exec(select(Character).where(Character.id.in_(story_character_ids))).all()
+            if session is not None
+            else []
+        )
+        if active_timeline_id:
+            chars = [
+                row for row in chars if _context_character_allowed(session, row, catalog, world_id, active_timeline_id)
+            ]
+        if active_timeline_id and isinstance(catalog.get("characters"), dict):
+            chars = [catalog["characters"].get(row.id, row) for row in chars]
+        char_map = {
+            row.id: _context_copy_character(
+                row,
+                public=viewer != "director" and row.id != active_character_id,
+                strip_opening=bool(active_timeline_id),
+            )
+            for row in chars
+        }
         for char_id in story_character_ids:
             char = char_map.get(char_id)
             # Skip anyone already emitted as a full card above. This block
@@ -1607,8 +1915,8 @@ def build_system_prompt_sections(
                 }
             )
 
-    # Character long-term memories (semantic retrieval)
-    if character_id:
+    # Character long-term memories are private to their identified actor.
+    if character_id and (viewer == "director" or viewer == f"character:{character_id}"):
         try:
             from services.rag_pipeline import search_memories
 
@@ -1623,7 +1931,10 @@ def build_system_prompt_sections(
                 q_vec=_q_vec if _mem_query == _lorebook_query else None,
                 q_vec_computed=_mem_query == _lorebook_query,
                 timeline_id=active_timeline_id,
+                **({"viewer": viewer, "catalog": catalog} if active_timeline_id else {}),
             )
+            if viewer not in ("director", f"character:{character_id}"):
+                _memories = []
             if _memories:
                 mem_block = "\n".join(f"- {m.content}" for m in _memories)
                 sections.append(
@@ -2042,6 +2353,11 @@ def build_chat_context_with_sections(
     user_directive: str | None = None,
     skip_reranker: bool = False,
     active_timeline_id: str | None = None,
+    viewer: str | None = None,
+    catalog: dict | None = None,
+    public_cast: list[dict[str, Any]] | None = None,
+    cutaway_character_ids: list[str] | None = None,
+    cutaway_location_id: str | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Build the complete chat context AND the sections it was assembled from.
@@ -2064,6 +2380,56 @@ def build_chat_context_with_sections(
     lorebook query that had no conversation in it) and was then discarded, while
     the prompt beside it came from the second pass. One pass, one answer.
     """
+    raw_messages = list(messages or [])
+    explicit_viewer = viewer is not None
+    legacy_direct_prompt = (
+        not explicit_viewer
+        and not active_timeline_id
+        and active_character_id is None
+        and character_id is None
+        and bool(characters)
+        and cutaway_character_ids is None
+    )
+    viewer = viewer or (
+        f"character:{active_character_id}"
+        if active_character_id
+        else f"character:{character_id}"
+        if character_id
+        else "persona"
+    )
+    if cutaway_character_ids is not None:
+        viewer = "persona"
+    if viewer not in ("persona", "director") and not (
+        isinstance(viewer, str) and viewer.startswith("character:") and viewer.removeprefix("character:")
+    ):
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Unknown world-knowledge viewer.", field="viewer")
+    catalog = _context_catalog(session, world_id, state_snapshot, active_timeline_id, catalog)
+    if cutaway_character_ids is None:
+        target = active_character_id or (viewer.removeprefix("character:") if viewer.startswith("character:") else None)
+        if target:
+            _select_context_actor(
+                session,
+                owner=None,
+                workspace="chat",
+                characters=list(characters or []),
+                snapshot=state_snapshot if isinstance(state_snapshot, dict) else {},
+                catalog=catalog,
+                world_id=world_id,
+                timeline_id=active_timeline_id,
+                active_character_id=target,
+                viewer=viewer,
+                cutaway_character_ids=None,
+            )
+            active_character_id = target
+            if viewer == f"character:{target}":
+                character_id = target
+    messages = _visible_prompt_messages(
+        raw_messages,
+        viewer=viewer,
+        cutaway_character_ids=cutaway_character_ids,
+    )
     # Resolve the budget from the model that will answer, unless the caller
     # pinned one. This is what makes a 32k model actually receive 30k of
     # history instead of the old global 4096.
@@ -2127,6 +2493,11 @@ def build_chat_context_with_sections(
         user_directive=user_directive,
         skip_reranker=skip_reranker,
         active_timeline_id=active_timeline_id,
+        viewer=None if legacy_direct_prompt else viewer,
+        catalog=catalog,
+        public_cast=public_cast,
+        cutaway_character_ids=cutaway_character_ids,
+        cutaway_location_id=cutaway_location_id,
     )
     system_prompt = "\n\n".join(s["content"] for s in sections)
 
@@ -2383,28 +2754,45 @@ def _resolve_world(chat, session):
     return session.get(World, world_id)
 
 
-def _world_contribution(session, world) -> tuple[list[str], list[str], str | None]:
-    """What `world` adds to a prompt: its lorebooks, its locations, its scenario.
+def _world_contribution(session, world, *, catalog=None, timeline_id=None) -> tuple[list[str], list[str], str | None]:
+    """Resolve the world contribution at the life's adopted catalog revision."""
+    if world is None:
+        return [], [], None
+    world_id = getattr(world, "id", None)
+    if timeline_id:
+        if not isinstance(catalog, dict):
+            return [], [], None
+        lorebooks = catalog.get("lorebooks") if isinstance(catalog.get("lorebooks"), dict) else {}
+        locations = catalog.get("locations") if isinstance(catalog.get("locations"), dict) else {}
+        scenarios = catalog.get("scenarios") if isinstance(catalog.get("scenarios"), dict) else {}
+    elif isinstance(catalog, dict) and all(key in catalog for key in ("lorebooks", "locations", "scenarios")):
+        lorebooks = catalog.get("lorebooks") or {}
+        locations = catalog.get("locations") or {}
+        scenarios = catalog.get("scenarios") or {}
+    elif session is not None:
+        from core.entities import Lorebook, Location
+        from services.world_ownership import members_of, world_scenario
 
-    Read through the FKs. This used to be three id arrays on the `worlds` row,
-    and the reason it is not any more is that those arrays were a second
-    description of a relationship the member tables already owned: they were
-    only ever written by one route, had no scrub path on entity delete, and a
-    world's lorebooks could therefore list a book that no longer existed.
+        lorebooks = {row.id: row for row in members_of(session, world_id, Lorebook)}
+        locations = {row.id: row for row in members_of(session, world_id, Location)}
+        scenario = world_scenario(session, world_id)
+        scenarios = {scenario.id: scenario} if scenario is not None else {}
+    else:
+        return [], [], None
 
-    The queries are indexed lookups on `world_id`, which is what the arrays
-    were a cache of. `world_lorebook_ids` is deliberately ordered by
-    `created_at, id` rather than by whatever the array used to hold — see
-    `world_ownership.world_scenario` for why a set needs an explicit order.
-    """
-    from core.entities import Lorebook, Location
-
-    from services.world_ownership import members_of, world_scenario
-
-    world_lorebook_ids = [b.id for b in members_of(session, world.id, Lorebook)]
-    world_location_ids = [l.id for l in members_of(session, world.id, Location)]
-    scenario = world_scenario(session, world.id)
-    world_scenario_text = scenario.prompt_template if scenario is not None and scenario.prompt_template else None
+    world_lorebook_ids = list(lorebooks)
+    world_location_ids = list(locations)
+    ordered_scenarios = sorted(
+        scenarios.values(),
+        key=lambda row: (
+            0 if getattr(row, "is_primary", False) else 1,
+            getattr(row, "variant_index", None) or 0,
+            str(getattr(row, "created_at", None) or ""),
+            getattr(row, "id", ""),
+        ),
+    )
+    scenario = ordered_scenarios[0] if ordered_scenarios else None
+    world_scenario_text = getattr(scenario, "prompt_template", None) if scenario is not None else None
     return world_lorebook_ids, world_location_ids, world_scenario_text
 
 
@@ -2440,17 +2828,648 @@ def _filter_granted_lorebooks(session, lorebook_ids, scope_world_id):
     return kept
 
 
+def _filter_context_lorebooks(session, lorebook_ids, catalog, world_id, timeline_id):
+    if not timeline_id:
+        return list(lorebook_ids or [])
+    books = catalog.get("lorebooks") if isinstance(catalog, dict) else None
+    if not isinstance(books, dict):
+        return []
+    kept = []
+    for book_id in lorebook_ids or []:
+        if book_id in books:
+            kept.append(book_id)
+            continue
+        book = session.get(Lorebook, book_id) if session is not None else None
+        book_world = getattr(book, "world_id", None) if book is not None else None
+        if not book_world or book_world == world_id or session is None:
+            continue
+        from services.world_ownership import crossover_grant, is_shared_bucket_world
+
+        if is_shared_bucket_world(session, book_world) or crossover_grant(session, book_world, world_id):
+            kept.append(book_id)
+    return kept
+
+
+_CONTEXT_CATALOG_KINDS = ("character", "location", "scenario", "persona", "lorebook", "lorebook_entry", "edge")
+
+
+def _context_catalog(session, world_id, snapshot, timeline_id, supplied=None) -> dict:
+    if isinstance(supplied, dict):
+        return supplied
+    if session is None or not world_id:
+        return {}
+    try:
+        from services.world_architect.additions import catalog_at, revision_of
+
+        revision = revision_of(snapshot) if timeline_id else None
+        return catalog_at(session, world_id, revision, kinds=_CONTEXT_CATALOG_KINDS)
+    except Exception as exc:
+        logger.warning("context_catalog_failed world_id=%s timeline_id=%s error=%s", world_id, timeline_id, exc)
+        # Never synthesize an empty catalog: downstream treats it as a real
+        # revision with no cast or lorebook, silently emptying the prompt.
+        raise
+
+
+def _context_character_allowed(session, character, catalog, world_id, timeline_id) -> bool:
+    if not timeline_id and not isinstance(catalog, dict):
+        return True
+    if not timeline_id and not catalog:
+        return True
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("characters"), dict):
+        return not timeline_id
+    character_id = getattr(character, "id", None)
+    if character_id in catalog["characters"]:
+        return True
+    foreign_world_id = getattr(character, "world_id", None)
+    if not session or not world_id or not foreign_world_id or foreign_world_id == world_id:
+        return False
+    try:
+        from services.world_ownership import crossover_grant, is_shared_bucket_world
+
+        return (
+            is_shared_bucket_world(session, foreign_world_id)
+            or crossover_grant(session, foreign_world_id, world_id) is not None
+        )
+    except Exception:
+        return False
+
+
+def _context_location_allowed(session, location_id, catalog, world_id, timeline_id) -> bool:
+    if not timeline_id:
+        return True
+    locations = catalog.get("locations") if isinstance(catalog, dict) else None
+    if not isinstance(locations, dict):
+        return False
+    if location_id in locations:
+        return True
+    location = session.get(Location, location_id) if session is not None and location_id else None
+    foreign_world_id = getattr(location, "world_id", None) if location is not None else None
+    if not session or not world_id or not foreign_world_id or foreign_world_id == world_id:
+        return False
+    try:
+        from services.world_ownership import crossover_grant, is_shared_bucket_world
+
+        return (
+            is_shared_bucket_world(session, foreign_world_id)
+            or crossover_grant(session, foreign_world_id, world_id) is not None
+        )
+    except Exception:
+        return False
+
+
+def _context_location_by_label(catalog, label):
+    if not isinstance(label, str) or not label.strip():
+        return None
+    locations = catalog.get("locations") if isinstance(catalog, dict) else None
+    if not isinstance(locations, dict):
+        return None
+    key = label.strip().casefold()
+    matches = [row for row in locations.values() if str(getattr(row, "name", "") or "").strip().casefold() == key]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _context_copy_character(character, *, public=False, strip_opening=False):
+    updates = {}
+    if public:
+        updates.update(
+            personality=None,
+            scenario=None,
+            first_mes=None,
+            alternate_greetings=[],
+            mes_example=None,
+            creator_notes=None,
+            system_prompt=None,
+            append_system_prompt=None,
+            suggested_persona=None,
+            lorebook_ids=[],
+            embedded_lorebook_id=None,
+            card_metadata=None,
+            card_spec=None,
+            card_spec_version=None,
+            creator=None,
+            character_version=None,
+            group_greetings=None,
+        )
+    if strip_opening:
+        updates.update(scenario=None, first_mes=None, alternate_greetings=[])
+    if not updates:
+        return character
+    model_copy = getattr(character, "model_copy", None)
+    if callable(model_copy):
+        return model_copy(update=updates)
+    from copy import copy
+
+    clone = copy(character)
+    for field, value in updates.items():
+        try:
+            setattr(clone, field, value)
+        except Exception:
+            pass
+    return clone
+
+
+def _public_cast_entry(character) -> dict[str, Any]:
+    return {
+        "id": getattr(character, "id", None),
+        "name": getattr(character, "name", None),
+        "description": getattr(character, "description", None),
+        "summary": getattr(character, "summary", None),
+        "visual_tags": list(getattr(character, "visual_tags", None) or []),
+        "presence_kind": getattr(character, "presence_kind", None),
+        "cast_tier": getattr(character, "cast_tier", None),
+        "role_function": getattr(character, "role_function", None),
+    }
+
+
+def _owner_character_ids(owner, workspace: str) -> list[str]:
+    if owner is None:
+        return []
+    if workspace == "chat":
+        ids = [getattr(owner, "character_id", None), *(getattr(owner, "additional_character_ids", None) or [])]
+    else:
+        ids = list(getattr(owner, "character_ids", None) or [])
+    return list(dict.fromkeys(value for value in ids if isinstance(value, str) and value))
+
+
+def _load_context_characters(session, owner, workspace, supplied, extra_ids=()) -> list:
+    owner_ids = _owner_character_ids(owner, workspace)
+    requested_ids = list(dict.fromkeys([*owner_ids, *(value for value in extra_ids if value)]))
+    rows = list(supplied or []) if supplied is not None else []
+    by_id = {getattr(row, "id", None): row for row in rows if getattr(row, "id", None)}
+    missing = [value for value in requested_ids if value not in by_id]
+    if session is not None and missing:
+        loaded = session.exec(select(Character).where(Character.id.in_(missing))).all()
+        by_id.update({row.id: row for row in loaded})
+    order = requested_ids or [getattr(row, "id", None) for row in rows]
+    return [by_id[value] for value in order if value in by_id] + [
+        row for row in rows if getattr(row, "id", None) not in set(order)
+    ]
+
+
+def _is_speakable_character(character, *, legacy_single=False) -> bool:
+    presence = str(getattr(character, "presence_kind", None) or "person").strip().lower()
+    if presence in ("place", "setting", "object"):
+        return False
+    if presence == "interface" and not legacy_single:
+        return False
+    return True
+
+
+def _reject_absent_speaker() -> None:
+    from core.exceptions import ValidationError
+
+    raise ValidationError("Selected speaker is not present in the current scene.", field="active_character_id")
+
+
+def _select_context_actor(
+    session,
+    *,
+    owner,
+    workspace: str,
+    characters: list,
+    snapshot: dict | None,
+    catalog: dict,
+    world_id: str | None,
+    timeline_id: str | None,
+    active_character_id: str | None,
+    viewer: str | None,
+    cutaway_character_ids: list[str] | None,
+) -> str | None:
+    if cutaway_character_ids is not None:
+        return None
+    owner_ids = _owner_character_ids(owner, workspace)
+    rows_by_id = {getattr(row, "id", None): row for row in characters if getattr(row, "id", None)}
+    viewer_target = (
+        viewer.removeprefix("character:") if isinstance(viewer, str) and viewer.startswith("character:") else None
+    )
+    if active_character_id and viewer_target and active_character_id != viewer_target:
+        _reject_absent_speaker()
+    target = active_character_id or viewer_target
+    primary_id = owner_ids[0] if owner_ids else (getattr(characters[0], "id", None) if len(characters) == 1 else None)
+    present_field = isinstance(snapshot, dict) and "scene_character_ids" in snapshot
+    present = set(snapshot.get("scene_character_ids") or []) if present_field else set()
+
+    if target:
+        character = rows_by_id.get(target)
+        if character is None and session is not None:
+            character = session.get(Character, target)
+        if character is None or not _context_character_allowed(session, character, catalog, world_id, timeline_id):
+            _reject_absent_speaker()
+        if present_field:
+            allowed = target in present and _is_speakable_character(character)
+        elif timeline_id:
+            allowed = False
+        else:
+            allowed = (target in owner_ids and _is_speakable_character(character, legacy_single=True)) or (
+                not owner_ids
+                and len(characters) == 1
+                and target == getattr(characters[0], "id", None)
+                and _is_speakable_character(character, legacy_single=True)
+            )
+        if not allowed:
+            _reject_absent_speaker()
+        return target
+
+    if primary_id and present_field and primary_id in present:
+        primary = rows_by_id.get(primary_id)
+        if primary is not None and _is_speakable_character(primary):
+            return primary_id
+    if primary_id and not timeline_id and not present_field and len(owner_ids or [primary_id]) == 1:
+        primary = rows_by_id.get(primary_id)
+        if primary is not None and _is_speakable_character(primary, legacy_single=True):
+            return primary_id
+    return None
+
+
+def _context_snapshot(
+    session, snapshot, *, viewer, catalog, world_id, timeline_id, cutaway_character_ids=None, cutaway_location_id=None
+) -> dict:
+    from services.world_knowledge import visible_snapshot
+
+    source = snapshot if isinstance(snapshot, dict) else {}
+    catalog = catalog if isinstance(catalog, dict) else {}
+    if cutaway_character_ids is not None:
+        scoped = dict(source)
+        source_clock = source.get("world_clock") if isinstance(source.get("world_clock"), dict) else {}
+        clock = dict(source_clock)
+        locations = catalog.get("locations") if isinstance(catalog.get("locations"), dict) else {}
+        location = locations.get(cutaway_location_id) if cutaway_location_id else None
+        if location is not None:
+            clock.update(location_id=location.id, location=location.name)
+        else:
+            for key in ("location_id", "location", "sub_location"):
+                clock.pop(key, None)
+        scoped["world_clock"] = clock
+        scoped["scene_character_ids"] = list(dict.fromkeys(cutaway_character_ids or []))
+        viewers = [f"character:{cid}" for cid in scoped["scene_character_ids"]]
+        if viewers:
+            views = [visible_snapshot(scoped, viewer=key, catalog=catalog) for key in viewers]
+            first = views[0]
+            out = {
+                key: first[key]
+                for key in ("world_revision", "world_clock", "location_states", "simulation_lenses")
+                if key in first
+            }
+            out["scene_character_ids"] = list(scoped["scene_character_ids"])
+            if source_clock.get("location_id") == cutaway_location_id and "weather" in first:
+                out["weather"] = first["weather"]
+
+            def common_rows(field):
+                rows = views[0].get(field) or []
+                other_sets = [set(_freeze_context_value(row) for row in view.get(field) or []) for view in views[1:]]
+                return [row for row in rows if all(_freeze_context_value(row) in values for values in other_sets)]
+
+            out["objects"] = common_rows("objects")
+            out["relationships"] = common_rows("relationships")
+            out["consequence_threads"] = common_rows("consequence_threads")
+            return out
+
+        public = visible_snapshot(scoped, viewer="persona", catalog=catalog)
+        out = {
+            key: public[key]
+            for key in ("world_revision", "world_clock", "location_states", "simulation_lenses")
+            if key in public
+        }
+        out["scene_character_ids"] = []
+        if source_clock.get("location_id") == cutaway_location_id and "weather" in public:
+            out["weather"] = public["weather"]
+        out["objects"] = [
+            item for item in public.get("objects") or [] if str(item.get("holder") or "").startswith("location:")
+        ]
+        out["consequence_threads"] = []
+        out["relationships"] = []
+        return out
+
+    projection_source = source
+    if timeline_id:
+        source_clock = source.get("world_clock") if isinstance(source.get("world_clock"), dict) else {}
+        source_location_id = source_clock.get("location_id")
+        source_location_label = source_clock.get("location")
+        locations = catalog.get("locations") if isinstance(catalog, dict) else None
+        linked_location = locations.get(source_location_id) if isinstance(locations, dict) else None
+        if linked_location is not None:
+            location_name = str(getattr(linked_location, "name", "") or "").strip()
+            if source_location_label and str(source_location_label).strip().casefold() != location_name.casefold():
+                projection_source = dict(source)
+                scoped_clock = dict(source_clock)
+                scoped_clock.pop("location_id", None)
+                scoped_clock.pop("sub_location", None)
+                projection_source["world_clock"] = scoped_clock
+        else:
+            matched_location = _context_location_by_label(catalog, source_location_label)
+            if matched_location is not None:
+                projection_source = dict(source)
+                projection_source["world_clock"] = {
+                    **source_clock,
+                    "location_id": matched_location.id,
+                    "location": matched_location.name,
+                }
+    projected = visible_snapshot(projection_source, viewer=viewer, catalog=catalog)
+    if timeline_id:
+        characters = catalog.get("characters") if isinstance(catalog.get("characters"), dict) else {}
+        if "characters" not in catalog:
+            projected["scene_character_ids"] = []
+        elif isinstance(projected.get("scene_character_ids"), list):
+            visible_ids = []
+            for actor_id in projected["scene_character_ids"]:
+                if actor_id in characters:
+                    visible_ids.append(actor_id)
+                else:
+                    actor = session.get(Character, actor_id) if session is not None else None
+                    if actor is not None and _context_character_allowed(session, actor, catalog, world_id, timeline_id):
+                        visible_ids.append(actor_id)
+            projected["scene_character_ids"] = visible_ids
+        locations = catalog.get("locations") if isinstance(catalog.get("locations"), dict) else {}
+        clock = projected.get("world_clock") or {}
+        location_id = clock.get("location_id")
+        if "locations" not in catalog or (
+            location_id and not _context_location_allowed(session, location_id, catalog, world_id, timeline_id)
+        ):
+            clock.pop("location_id", None)
+            clock.pop("sub_location", None)
+            projected["world_clock"] = clock
+    return projected
+
+
+def _freeze_context_value(value):
+    if isinstance(value, dict):
+        return tuple(sorted((key, _freeze_context_value(item)) for key, item in value.items()))
+    if isinstance(value, list):
+        return tuple(_freeze_context_value(item) for item in value)
+    if isinstance(value, set):
+        return tuple(sorted(_freeze_context_value(item) for item in value))
+    return value
+
+
+def _message_proxy(message):
+    if not isinstance(message, dict):
+        return message
+    from types import SimpleNamespace
+
+    raw_metadata = message.get("message_metadata") or message.get("metadata") or {}
+    metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
+    if "audience" in message and "audience" not in metadata:
+        metadata["audience"] = message["audience"]
+    for key in (
+        "is_cutaway",
+        "visibility",
+        "book_only",
+        "skip_state_update",
+        "needs_review",
+        "rejected",
+        "world_disposition",
+    ):
+        if key in message and key not in metadata:
+            metadata[key] = message[key]
+    return SimpleNamespace(message_metadata=metadata, character_id=message.get("character_id"))
+
+
+def _visible_prompt_messages(messages, *, viewer, cutaway_character_ids=None):
+    from services.world_knowledge import allows, message_audience, visible_messages
+
+    rows = list(messages or [])
+    if cutaway_character_ids is None:
+        proxies = [_message_proxy(row) for row in rows]
+        allowed = {id(proxy) for proxy in visible_messages(proxies, viewer=viewer)}
+        return [row for row, proxy in zip(rows, proxies) if id(proxy) in allowed]
+    attendees = [f"character:{cid}" for cid in dict.fromkeys(cutaway_character_ids or []) if cid]
+    required = attendees or ["public"]
+    out = []
+    for row in rows:
+        audience = message_audience(_message_proxy(row))
+        if all(allows(audience, attendee) for attendee in required):
+            out.append(row)
+    return out
+
+
+def _history_at_owner_head(session, owner, workspace, *, viewer, limit, branch_id=None, at=None):
+    if session is None or not getattr(owner, "timeline_id", None):
+        return None
+    if workspace == "chat" and not isinstance(owner, Chat):
+        return None
+    chat = owner if workspace == "chat" else None
+    if workspace == "story":
+        if not isinstance(owner, Story):
+            return None
+        try:
+            from core.entities import Timeline
+
+            timeline = session.get(Timeline, getattr(owner, "timeline_id", None))
+            if timeline is None:
+                from services.timeline_service import timeline_for_story
+
+                timeline = timeline_for_story(session, owner)
+            if timeline is not None and timeline.chat_id:
+                chat = session.get(Chat, timeline.chat_id)
+        except Exception as exc:
+            logger.debug("shared_story_history_owner_unavailable: %s", exc)
+            return None
+    if chat is None:
+        return None
+    from services import chat_utils
+
+    history_reader = getattr(chat_utils, "history_at_head", None)
+    if not callable(history_reader):
+        return None
+    try:
+        return history_reader(
+            session,
+            chat,
+            branch_id=branch_id if branch_id is not None else getattr(chat, "active_branch_id", None),
+            viewer=viewer,
+            limit=limit,
+            at=at,
+        )
+    except Exception as exc:
+        logger.warning("active_context_history_failed chat_id=%s error=%s", getattr(chat, "id", None), exc)
+        return None
+
+
+def _last_user_message(messages):
+    rows = list(messages or [])
+    if not rows:
+        return None
+    message = rows[-1]
+    if isinstance(message, dict):
+        return None
+    role = getattr(message, "role", None)
+    return message if getattr(role, "value", role) == MessageRole.USER.value else None
+
+
+def _has_private_context(messages, snapshot, *, timeline_id=None, viewer="persona"):
+    from services.world_knowledge import allows, message_audience
+    from services.timeline_state import normalize_consequence_threads
+
+    for message in messages or []:
+        proxy = _message_proxy(message)
+        metadata = getattr(proxy, "message_metadata", None) or {}
+        if metadata.get("is_cutaway") or metadata.get("visibility") == "offscreen_cutaway":
+            return True
+        if any(metadata.get(key) for key in ("book_only", "skip_state_update", "needs_review", "rejected")):
+            return True
+        audience = message_audience(proxy)
+        if (
+            not audience
+            or any(key.startswith("character:") for key in audience)
+            and "persona" not in audience
+            and "public" not in audience
+        ):
+            return True
+        if (
+            viewer != "director"
+            and any(key.startswith("character:") for key in audience)
+            and not allows(audience, viewer)
+        ):
+            return True
+    if isinstance(snapshot, dict):
+        if snapshot.get("npc_plans") or snapshot.get("npc_whereabouts"):
+            return True
+        if snapshot.get("scene_summary_audience") not in (None, ["public"], ["persona"], ("public",), ("persona",)):
+            if snapshot.get("scene_summary"):
+                return True
+        for thread in normalize_consequence_threads(snapshot):
+            audience = thread.get("audience")
+            if (
+                thread.get("visibility") == "offscreen_cutaway"
+                or audience is not None
+                and (not isinstance(audience, (list, tuple)) or any(key.startswith("character:") for key in audience))
+            ):
+                return True
+            if thread.get("known_by") or thread.get("witnesses"):
+                return True
+    return bool(timeline_id and not messages)
+
+
+def _episode_visible(session, episode, *, timeline_id, viewer, catalog, private_material):
+    from services.world_knowledge import allows
+
+    if viewer == "director":
+        return True
+    audience = getattr(episode, "audience", None)
+    if audience is not None:
+        if not allows(audience, viewer):
+            return False
+        if isinstance(audience, (list, tuple)):
+            character_ids = [
+                str(key).removeprefix("character:")
+                for key in audience
+                if isinstance(key, str) and key.startswith("character:")
+            ]
+            catalog_characters = catalog.get("characters") if isinstance(catalog, dict) else None
+            if character_ids and (
+                not isinstance(catalog_characters, dict)
+                or any(actor_id not in catalog_characters for actor_id in character_ids)
+            ):
+                return False
+        return True
+    if private_material:
+        return False
+    if not timeline_id or session is None:
+        return True
+    from core.entities import Timeline
+
+    timeline = session.get(Timeline, timeline_id)
+    return bool(timeline and not timeline.forked_from_timeline_id)
+
+
 def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> dict[str, Any]:
-    """Build common kwargs for build_chat_context_async
-    from a Chat entity.
+    """Build prompt inputs from the Chat's resolved, audience-scoped moment."""
+    from services.owner_moments import resolved_owner
 
-    Centralising this mapping here means route handlers (chats.py, stories.py)
-    and services (agent_simulation.py, orchestrator_service.py) all use the
-    same field-to-kwarg mapping — no per-caller copies to drift.
+    chat = resolved_owner(session, chat)
+    snapshot = overrides.get("state_snapshot", getattr(chat, "state_snapshot", None))
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    world_id = getattr(chat, "world_id", None)
+    timeline_id = getattr(chat, "timeline_id", None)
+    world = overrides.get("world") if "world" in overrides else _resolve_world(chat, session)
+    catalog = _context_catalog(session, world_id, snapshot, timeline_id, overrides.get("catalog"))
 
-    Pass `session` to enable persona-library resolution: when chat.persona_id
-    is set, the Persona row fills any per-chat persona string that is unset.
-    """
+    active_character_id = overrides.get("active_character_id")
+    viewer = overrides.get("viewer")
+    cutaway_ids = overrides.get("cutaway_character_ids")
+    if (
+        viewer is not None
+        and viewer != "persona"
+        and viewer != "director"
+        and not (isinstance(viewer, str) and viewer.startswith("character:") and viewer.removeprefix("character:"))
+    ):
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Unknown world-knowledge viewer.", field="viewer")
+    extra_ids = [active_character_id]
+    if isinstance(viewer, str) and viewer.startswith("character:"):
+        extra_ids.append(viewer.removeprefix("character:"))
+    if cutaway_ids is not None:
+        if not isinstance(cutaway_ids, (list, tuple)):
+            from core.exceptions import ValidationError
+
+            raise ValidationError("Cutaway cast must be a list of character ids.", field="action")
+        cutaway_ids = list(dict.fromkeys(value for value in cutaway_ids if isinstance(value, str) and value))
+        extra_ids.extend(cutaway_ids)
+    rows = _load_context_characters(session, chat, "chat", characters, extra_ids)
+    rows = [row for row in rows if _context_character_allowed(session, row, catalog, world_id, timeline_id)]
+    if timeline_id and isinstance(catalog.get("characters"), dict):
+        rows = [catalog["characters"].get(getattr(row, "id", None), row) for row in rows]
+    rows_by_id = {getattr(row, "id", None): row for row in rows if getattr(row, "id", None)}
+    if any(value not in rows_by_id for value in cutaway_ids or []):
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Cutaway cast is unavailable in this life.", field="action")
+
+    force_narrator = (
+        "active_character_id" in overrides
+        and active_character_id is None
+        and not (isinstance(viewer, str) and viewer.startswith("character:"))
+    )
+    actor_id = (
+        None
+        if force_narrator
+        else _select_context_actor(
+            session,
+            owner=chat,
+            workspace="chat",
+            characters=rows,
+            snapshot=snapshot,
+            catalog=catalog,
+            world_id=world_id,
+            timeline_id=timeline_id,
+            active_character_id=active_character_id,
+            viewer=viewer,
+            cutaway_character_ids=cutaway_ids,
+        )
+    )
+    if cutaway_ids is not None:
+        viewer = "persona"
+        prompt_characters = []
+        public_cast = [_public_cast_entry(rows_by_id[cid]) for cid in cutaway_ids]
+    elif viewer == "director":
+        prompt_characters = [
+            _context_copy_character(row, strip_opening=bool(timeline_id or snapshot.get("opening_context")))
+            for row in rows
+        ]
+        public_cast = []
+    else:
+        viewer = viewer or (f"character:{actor_id}" if actor_id else "persona")
+        prompt_characters = (
+            [
+                _context_copy_character(
+                    rows_by_id[actor_id], strip_opening=bool(timeline_id or snapshot.get("opening_context"))
+                )
+            ]
+            if actor_id in rows_by_id
+            else []
+        )
+        present_ids = (
+            snapshot.get("scene_character_ids") if isinstance(snapshot.get("scene_character_ids"), list) else []
+        )
+        if "scene_character_ids" not in snapshot and not timeline_id:
+            present_ids = _owner_character_ids(chat, "chat")
+        public_cast = [
+            _public_cast_entry(rows_by_id[cid])
+            for cid in dict.fromkeys(present_ids)
+            if cid in rows_by_id and cid != actor_id
+        ]
+
     persona_name = getattr(chat, "persona_name", None)
     persona_description = getattr(chat, "persona_description", None)
     persona_id = getattr(chat, "persona_id", None)
@@ -2460,114 +3479,156 @@ def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> 
             persona_name = persona_name or persona.name
             persona_description = persona_description or persona.description
 
-    # A None override means "caller had no opinion" (e.g. the optional
-    # lorebook_ids field on a send-message request) and must not shadow the
-    # chat's own active lorebooks, or their context silently never loads.
-    # An explicit `[]` is a deliberate clear, so it is tracked separately —
-    # `or None` at the end would erase it and make "clear them" identical to
-    # "I had no opinion".
-    explicit_lorebooks = overrides.get("lorebook_ids")
+    world_lorebook_ids, world_location_ids, world_scenario = _world_contribution(
+        session, world, catalog=catalog, timeline_id=timeline_id
+    )
+    explicit_lorebooks = None if cutaway_ids is not None else overrides.get("lorebook_ids")
     lorebook_ids = explicit_lorebooks
     if lorebook_ids is None:
-        lorebook_ids = getattr(chat, "active_lorebook_ids", None) or None
+        lorebook_ids = None if cutaway_ids is not None else (getattr(chat, "active_lorebook_ids", None) or None)
+    lore_characters = rows if viewer == "director" else ([rows_by_id[actor_id]] if actor_id in rows_by_id else [])
+    if cutaway_ids is not None:
+        lore_characters = []
+    lorebook_ids = _merge_ordered(
+        lorebook_ids,
+        _character_lorebook_ids(lore_characters, include_embedded=True),
+        world_lorebook_ids,
+    )
+    lorebook_ids = _filter_granted_lorebooks(session, lorebook_ids, world_id)
+    lorebook_ids = _filter_context_lorebooks(session, lorebook_ids, catalog, world_id, timeline_id)
 
-    # `Character.lorebook_ids` are the vault's own library books that character
-    # draws on, as opposed to `embedded_lorebook_id` — the SillyTavern
-    # `character_book` that arrived inside an imported card. Resolved on every
-    # prompt build rather than snapshotted at chat creation, so the link is true
-    # for conversations that already exist. Without this the column is one more
-    # write-only field, which is the defect class this schema has too many of.
-    lorebook_ids = _merge_ordered(lorebook_ids, _character_lorebook_ids(characters, include_embedded=True))
+    world_location_ids = list(world_location_ids)
+    location_id = getattr(chat, "location_id", None)
+    if timeline_id:
+        locations = catalog.get("locations") if isinstance(catalog.get("locations"), dict) else {}
+        if not _context_location_allowed(session, location_id, catalog, world_id, timeline_id):
+            location_id = None
+        world_location_ids = [value for value in world_location_ids if value in locations]
+    location_ids = _merge_ordered([location_id] if location_id else None, world_location_ids)
 
-    # The World is the owning container, so its membership is additive on top
-    # of whatever the chat picked for itself. It was the one grouping in this
-    # system that reached nothing at all: `chat.world_id` was written and
-    # maintained and read by no prompt path, so filing a cast under a World
-    # changed nothing about what the model was told.
-    world = overrides.get("world") if "world" in overrides else _resolve_world(chat, session)
-    world_lorebook_ids: list[str] = []
-    world_location_ids: list[str] = []
-    world_scenario: str | None = None
-    if world is not None:
-        world_lorebook_ids, world_location_ids, world_scenario = _world_contribution(session, world)
-
-    merged_lorebook_ids = _merge_ordered(lorebook_ids, world_lorebook_ids)
-    merged_lorebook_ids = _filter_granted_lorebooks(session, merged_lorebook_ids, getattr(chat, "world_id", None))
-
-    chat_location_id = getattr(chat, "location_id", None)
-    location_ids = _merge_ordered([chat_location_id] if chat_location_id else None, world_location_ids)
-
-    chat_scenario: str | None = None
+    story_scenario = None
     has_chat_scenario = False
-    chat_scenario_id = getattr(chat, "scenario_id", None)
-    if chat_scenario_id and session is not None:
-        _chat_scenario_row = session.get(Scenario, chat_scenario_id)
-        if _chat_scenario_row and _chat_scenario_row.prompt_template:
+    scenario_id = getattr(chat, "scenario_id", None)
+    if scenario_id and session is not None:
+        scenario_row = (
+            catalog.get("scenarios", {}).get(scenario_id)
+            if timeline_id and isinstance(catalog.get("scenarios"), dict)
+            else session.get(Scenario, scenario_id)
+        )
+        if scenario_row and getattr(scenario_row, "prompt_template", None):
             has_chat_scenario = True
-            tpl = _chat_scenario_row.prompt_template.strip()
+            template = scenario_row.prompt_template.strip()
             existing_append = getattr(chat, "append_system_prompt", None) or ""
-            if tpl and tpl not in existing_append:
-                chat_scenario = _chat_scenario_row.prompt_template
+            if template and template not in existing_append:
+                story_scenario = template
 
+    opening = snapshot.get("opening_context")
+    if cutaway_ids is not None:
+        opening = None
+        story_scenario = None
+        has_chat_scenario = True
+    elif opening:
+        story_scenario = opening
+    elif overrides.get("story_scenario") is not None and not timeline_id:
+        story_scenario = overrides["story_scenario"]
+    elif story_scenario is None and world_scenario and not has_chat_scenario:
+        story_scenario = world_scenario
+
+    story_location = getattr(chat, "story_location", None)
+    story_time = getattr(chat, "story_time", None)
+    clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+    if timeline_id:
+        locations = catalog.get("locations") if isinstance(catalog.get("locations"), dict) else {}
+        clock_location_id = clock.get("location_id")
+        clock_label = clock.get("location")
+        display_label = clock_label or story_location
+        if clock_location_id and _context_location_allowed(session, clock_location_id, catalog, world_id, timeline_id):
+            location_row = locations.get(clock_location_id) or (
+                session.get(Location, clock_location_id) if session is not None else None
+            )
+            location_name = str(getattr(location_row, "name", "") or "").strip()
+            if clock_label and str(clock_label).strip().casefold() != location_name.casefold():
+                location_id = None
+                story_location = clock_label
+            else:
+                location_id = clock_location_id
+                story_location = location_name or display_label
+        elif display_label:
+            location_row = _context_location_by_label(catalog, display_label)
+            if location_row is not None:
+                location_id = location_row.id
+                story_location = location_row.name
+            else:
+                location_id = None
+                story_location = display_label
+        elif not clock_location_id and _context_location_allowed(session, location_id, catalog, world_id, timeline_id):
+            location_row = locations.get(location_id) or (
+                session.get(Location, location_id) if session is not None else None
+            )
+            story_location = getattr(location_row, "name", story_location)
+        else:
+            location_id = None
+            story_location = None
+        location_ids = _merge_ordered([location_id] if location_id else None, world_location_ids)
+        story_time = clock.get("time_of_day") or story_time
+    if cutaway_ids is not None:
+        cutaway_location = (catalog.get("locations") or {}).get(overrides.get("cutaway_location_id"))
+        location_id = cutaway_location.id if cutaway_location is not None else None
+        location_ids = [location_id] if location_id else []
+        story_location = cutaway_location.name if cutaway_location is not None else None
+        persona_name = None
+        persona_description = None
+
+    is_bucket = bool(getattr(world, "is_shared_bucket", False)) if world is not None else False
     kwargs: dict[str, Any] = {
-        "characters": characters,
-        "character_id": overrides.get("character_id", getattr(chat, "character_id", None)),
-        # Chat has `character_id` (singular) and `additional_character_ids` —
-        # there is no `character_ids`. The old `getattr(chat, "character_ids",
-        # None)` therefore always returned None (the getattr default hid it) and
-        # the per-character story block was never emitted for chats.
-        "story_character_ids": _chat_story_character_ids(chat),
+        "characters": prompt_characters,
+        "public_cast": public_cast,
+        "character_id": actor_id,
+        "story_character_ids": None,
         "location_ids": location_ids or None,
-        "lorebook_ids": merged_lorebook_ids if (merged_lorebook_ids or explicit_lorebooks is not None) else None,
+        "lorebook_ids": lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None,
         "persona_name": sanitize_persona_name(persona_name) if persona_name else None,
         "persona_description": persona_description,
-        "world_role": getattr(chat, "world_role", None),
-        "world_id": world.id if world is not None else getattr(chat, "world_id", None),
-        "active_timeline_id": getattr(chat, "timeline_id", None),
-        "story_time": getattr(chat, "story_time", None),
-        "story_location": getattr(chat, "story_location", None),
-        "location_id": chat_location_id,
-        # The bucket is storage scaffolding ("members with no world of
-        # their own live here"), not a setting: its name/description must
-        # never reach the prompt. Its *content* still contributes below.
-        "world_name": world.name if (world is not None and not world.is_shared_bucket) else None,
-        "world_description": world.description if (world is not None and not world.is_shared_bucket) else None,
-        "system_prompt_override": getattr(chat, "system_prompt_override", None),
-        "append_system_prompt": getattr(chat, "append_system_prompt", None),
-        # The agent variant overlay Laya selected for this turn. It has no
-        # entity counterpart — it is decided per turn — so it comes straight
-        # from the caller's override. `overrides` is not blanket-applied
-        # below (each key is re-applied explicitly, because an unlisted
-        # override used to be silently dropped), so it is set here.
+        "world_role": None if cutaway_ids is not None else getattr(chat, "world_role", None),
+        "world_id": getattr(world, "id", None) if world is not None else world_id,
+        "active_timeline_id": timeline_id,
+        "story_time": story_time,
+        "story_location": story_location,
+        "location_id": location_id,
+        "world_name": getattr(world, "name", None) if world is not None and not is_bucket else None,
+        "world_description": getattr(world, "description", None) if world is not None and not is_bucket else None,
+        "system_prompt_override": overrides.get("system_prompt_override")
+        if cutaway_ids is not None or "system_prompt_override" in overrides
+        else getattr(chat, "system_prompt_override", None),
+        "append_system_prompt": overrides.get("append_system_prompt")
+        if cutaway_ids is not None
+        else getattr(chat, "append_system_prompt", None),
         "agent_variant_prompt": overrides.get("agent_variant_prompt"),
-        "authors_note": getattr(chat, "authors_note", None),
+        "authors_note": None if cutaway_ids is not None else getattr(chat, "authors_note", None),
         "authors_note_depth": getattr(chat, "authors_note_depth", None),
+        "viewer": viewer,
+        "catalog": catalog,
+        "cutaway_character_ids": cutaway_ids,
+        "cutaway_location_id": overrides.get("cutaway_location_id") if cutaway_ids is not None else None,
     }
-    if chat_scenario:
-        kwargs["story_scenario"] = chat_scenario
-    elif world_scenario and not has_chat_scenario and not kwargs.get("story_scenario"):
-        kwargs["story_scenario"] = world_scenario
-    # A caller's own `story_scenario` must survive. It was silently dropped
-    # unless a World happened to supply one — so on every World-less chat, the
-    # scenario a caller resolved itself never reached the prompt. Same shape of
-    # bug as the `None`-override-shadowing case above.
-    if overrides.get("story_scenario") is not None:
-        kwargs["story_scenario"] = overrides["story_scenario"]
+    if story_scenario:
+        kwargs["story_scenario"] = story_scenario
     if "max_context_tokens" in overrides:
         kwargs["max_context_tokens"] = overrides["max_context_tokens"]
     if "include_roleplay_default" in overrides:
         kwargs["include_roleplay_default"] = overrides["include_roleplay_default"]
-    if overrides.get("active_character_id"):
-        kwargs["active_character_id"] = overrides["active_character_id"]
+    if actor_id:
+        kwargs["active_character_id"] = actor_id
     if "trace_out" in overrides:
         kwargs["trace_out"] = overrides["trace_out"]
-    if getattr(chat, "director_enabled", True):
-        snap = overrides.get("state_snapshot", getattr(chat, "state_snapshot", None))
-        if snap and isinstance(snap, dict):
-            kwargs["state_snapshot"] = snap
-    if overrides.get("director_directive"):
-        kwargs["director_directive"] = overrides["director_directive"]
-    if overrides.get("user_directive"):
+    if getattr(chat, "director_enabled", True) or viewer == "director" or cutaway_ids is not None:
+        kwargs["state_snapshot"] = snapshot
+    if cutaway_ids is None:
+        if overrides.get("director_directive"):
+            kwargs["director_directive"] = overrides["director_directive"]
+        if overrides.get("user_directive"):
+            kwargs["user_directive"] = overrides["user_directive"]
+    elif overrides.get("user_directive"):
         kwargs["user_directive"] = overrides["user_directive"]
     return kwargs
 
@@ -2579,143 +3640,241 @@ def story_context_kwargs(
     session: Session = None,
     **overrides: Any,
 ) -> dict[str, Any]:
-    """Build kwargs for :func:`build_context` from a Story entity.
-
-    Mirrors `chat_context_kwargs`: resolves the library Persona, merges World
-    membership (lorebooks, locations, scenario), and pulls the story's own
-    writing preferences (genre, memory, pov, character_ids, location_ids).
-
-    All fields are nullable — an unset field reads as "inherit global" and the
-    context builder simply omits that section.
-    """
+    """Build a viewpoint-scoped prompt from the Story's resolved timeline moment."""
     if story is None:
         story = Story()
+    else:
+        from services.owner_moments import resolved_owner
 
-    persona_name = story.persona_name
-    persona_description = story.persona_description
-    persona_id = story.persona_id
+        story = resolved_owner(session, story)
+
+    snapshot = overrides.get("state_snapshot", getattr(story, "state_snapshot", None))
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    world_id = getattr(story, "world_id", None)
+    timeline_id = getattr(story, "timeline_id", None)
+    world = (
+        overrides.get("world")
+        if "world" in overrides
+        else (session.get(World, world_id) if session and world_id else None)
+    )
+    catalog = _context_catalog(session, world_id, snapshot, timeline_id, overrides.get("catalog"))
+    viewer = overrides.get("viewer")
+    active_character_id = overrides.get("active_character_id")
+    cutaway_ids = overrides.get("cutaway_character_ids")
+    if (
+        viewer is not None
+        and viewer != "persona"
+        and viewer != "director"
+        and not (isinstance(viewer, str) and viewer.startswith("character:") and viewer.removeprefix("character:"))
+    ):
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Unknown world-knowledge viewer.", field="viewer")
+
+    extra_ids = [active_character_id]
+    if isinstance(viewer, str) and viewer.startswith("character:"):
+        extra_ids.append(viewer.removeprefix("character:"))
+    if cutaway_ids is not None:
+        if not isinstance(cutaway_ids, (list, tuple)):
+            from core.exceptions import ValidationError
+
+            raise ValidationError("Cutaway cast must be a list of character ids.", field="action")
+        cutaway_ids = list(dict.fromkeys(value for value in cutaway_ids if isinstance(value, str) and value))
+        extra_ids.extend(cutaway_ids)
+    rows = _load_context_characters(session, story, "story", characters, extra_ids)
+    rows = [row for row in rows if _context_character_allowed(session, row, catalog, world_id, timeline_id)]
+    if timeline_id and isinstance(catalog.get("characters"), dict):
+        rows = [catalog["characters"].get(getattr(row, "id", None), row) for row in rows]
+    rows_by_id = {getattr(row, "id", None): row for row in rows if getattr(row, "id", None)}
+    if any(value not in rows_by_id for value in cutaway_ids or []):
+        from core.exceptions import ValidationError
+
+        raise ValidationError("Cutaway cast is unavailable in this life.", field="action")
+    force_narrator = (
+        "active_character_id" in overrides
+        and active_character_id is None
+        and not (isinstance(viewer, str) and viewer.startswith("character:"))
+    )
+    actor_id = (
+        None
+        if force_narrator
+        else _select_context_actor(
+            session,
+            owner=story,
+            workspace="story",
+            characters=rows,
+            snapshot=snapshot,
+            catalog=catalog,
+            world_id=world_id,
+            timeline_id=timeline_id,
+            active_character_id=active_character_id,
+            viewer=viewer,
+            cutaway_character_ids=cutaway_ids,
+        )
+    )
+    if cutaway_ids is not None:
+        viewer = "persona"
+        prompt_characters = []
+        public_cast = [_public_cast_entry(rows_by_id[cid]) for cid in cutaway_ids]
+    elif viewer == "director":
+        prompt_characters = [
+            _context_copy_character(row, strip_opening=bool(timeline_id or snapshot.get("opening_context")))
+            for row in rows
+        ]
+        public_cast = []
+    else:
+        viewer = viewer or (f"character:{actor_id}" if actor_id else "persona")
+        prompt_characters = (
+            [
+                _context_copy_character(
+                    rows_by_id[actor_id], strip_opening=bool(timeline_id or snapshot.get("opening_context"))
+                )
+            ]
+            if actor_id in rows_by_id
+            else []
+        )
+        present_ids = (
+            snapshot.get("scene_character_ids") if isinstance(snapshot.get("scene_character_ids"), list) else []
+        )
+        if "scene_character_ids" not in snapshot and not timeline_id:
+            present_ids = _owner_character_ids(story, "story")
+        public_cast = [
+            _public_cast_entry(rows_by_id[cid])
+            for cid in dict.fromkeys(present_ids)
+            if cid in rows_by_id and cid != actor_id
+        ]
+
+    persona_name = getattr(story, "persona_name", None)
+    persona_description = getattr(story, "persona_description", None)
+    persona_id = getattr(story, "persona_id", None)
     if persona_id and session is not None:
         persona = session.get(Persona, persona_id)
         if persona:
             persona_name = persona_name or persona.name
             persona_description = persona_description or persona.description
 
-    # World contribution — lorebooks, locations, scenario, name, description.
-    world = overrides.get("world") if "world" in overrides else None
-    world_id = story.world_id
-    if world is None and world_id and session is not None:
-        from core.entities import World
+    world_lorebook_ids, world_location_ids, world_scenario = _world_contribution(
+        session, world, catalog=catalog, timeline_id=timeline_id
+    )
+    explicit_lorebooks = None if cutaway_ids is not None else overrides.get("lorebook_ids")
+    lorebook_ids = (
+        explicit_lorebooks
+        if explicit_lorebooks is not None
+        else (None if cutaway_ids is not None else (getattr(story, "lorebook_ids", None) or None))
+    )
+    lore_characters = rows if viewer == "director" else ([rows_by_id[actor_id]] if actor_id in rows_by_id else [])
+    if cutaway_ids is not None:
+        lore_characters = []
+    lorebook_ids = _merge_ordered(
+        lorebook_ids,
+        _character_lorebook_ids(lore_characters, include_embedded=True),
+        world_lorebook_ids,
+    )
+    lorebook_ids = _filter_granted_lorebooks(session, lorebook_ids, world_id)
+    lorebook_ids = _filter_context_lorebooks(session, lorebook_ids, catalog, world_id, timeline_id)
 
-        world = session.get(World, world_id)
-
-    world_lorebook_ids: list[str] = []
-    world_location_ids: list[str] = []
-    world_scenario: str | None = None
-    world_name = None
-    world_description = None
-    if world is not None:
-        # Bucket scaffolding suppression — see chat_context_kwargs.
-        if not world.is_shared_bucket:
-            world_name = world.name
-            world_description = world.description
-        from core.entities import Lorebook as _Lorebook, Location as _Location
-        from services.world_ownership import members_of as _members_of
-        from services.world_ownership import world_scenario as _world_scenario
-
-        world_lorebook_ids = [b.id for b in _members_of(session, world.id, _Lorebook)]
-        world_location_ids = [l.id for l in _members_of(session, world.id, _Location)]
-        _scenario = _world_scenario(session, world.id)
-        world_scenario = _scenario.prompt_template if _scenario and _scenario.prompt_template else None
-
-    # Scenario: story's own scenario_id first, then world fallback, then override.
-    story_scenario = overrides.get("story_scenario")
-    if story_scenario is None:
-        scenario_id = story.scenario_id
-        if scenario_id and session is not None:
-            _scenario_row = session.get(Scenario, scenario_id)
-            if _scenario_row:
-                story_scenario = _scenario_row.prompt_template or None
-        if story_scenario is None and world_scenario:
-            story_scenario = world_scenario
-
-    # Resolve story characters so their attached and embedded lorebooks reach the
-    # story prompt just as they do in chats.
-    story_char_ids = list(story.character_ids or [])
-    story_characters = characters
-    if story_characters is None and story_char_ids and session is not None:
-        rows = session.exec(select(Character).where(Character.id.in_(story_char_ids))).all()
-        by_id = {c.id: c for c in rows}
-        story_characters = [by_id[cid] for cid in story_char_ids if cid in by_id]
-
-    # Lorebooks: story's own + character lorebooks + world's, merged in order.
-    explicit_lorebooks = overrides.get("lorebook_ids")
-    lorebook_ids = explicit_lorebooks
-    if lorebook_ids is None:
-        lorebook_ids = list(story.lorebook_ids or []) or None
-        lorebook_ids = _merge_ordered(
-            lorebook_ids,
-            _character_lorebook_ids(story_characters, include_embedded=True),
+    locations = catalog.get("locations") if isinstance(catalog.get("locations"), dict) else {}
+    location_ids = _merge_ordered(getattr(story, "location_ids", None), world_location_ids)
+    if timeline_id:
+        if "locations" not in catalog:
+            location_ids = []
+        else:
+            location_ids = [
+                value
+                for value in location_ids
+                if _context_location_allowed(session, value, catalog, world_id, timeline_id)
+            ]
+    clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+    location_id = clock.get("location_id")
+    story_location = overrides.get("story_location") or clock.get("location")
+    if timeline_id:
+        snapshot_label = clock.get("location")
+        clock_label = snapshot_label or story_location
+        if location_id and _context_location_allowed(session, location_id, catalog, world_id, timeline_id):
+            location_row = locations.get(location_id) or (
+                session.get(Location, location_id) if session is not None else None
+            )
+            location_name = str(getattr(location_row, "name", "") or "").strip()
+            if snapshot_label and str(snapshot_label).strip().casefold() != location_name.casefold():
+                location_id = None
+                story_location = snapshot_label
+            else:
+                story_location = location_name or clock_label
+                location_ids = _merge_ordered([location_id], location_ids)
+        elif clock_label:
+            location_row = _context_location_by_label(catalog, clock_label)
+            if location_row is not None:
+                location_id = location_row.id
+                story_location = location_row.name
+                location_ids = _merge_ordered([location_id], location_ids)
+            else:
+                location_id = None
+                story_location = clock_label
+        else:
+            location_id = None
+            story_location = None
+    story_time = overrides.get("story_time") or clock.get("time_of_day")
+    scenario_id = getattr(story, "scenario_id", None)
+    scenario_row = None
+    if scenario_id and session is not None:
+        scenario_row = (
+            catalog.get("scenarios", {}).get(scenario_id)
+            if timeline_id and isinstance(catalog.get("scenarios"), dict)
+            else session.get(Scenario, scenario_id)
         )
-    else:
-        lorebook_ids = _merge_ordered(
-            lorebook_ids,
-            _character_lorebook_ids(story_characters, include_embedded=True),
-        )
-    lorebook_ids = _merge_ordered(lorebook_ids, world_lorebook_ids)
-    lorebook_ids = _filter_granted_lorebooks(session, lorebook_ids, getattr(story, "world_id", None))
+    story_scenario = getattr(scenario_row, "prompt_template", None) if scenario_row is not None else world_scenario
+    if snapshot.get("opening_context"):
+        story_scenario = snapshot["opening_context"]
+    elif overrides.get("story_scenario") is not None and not timeline_id:
+        story_scenario = overrides["story_scenario"]
+    if cutaway_ids is not None:
+        story_scenario = None
+        location = locations.get(overrides.get("cutaway_location_id"))
+        location_id = location.id if location is not None else None
+        location_ids = [location_id] if location_id else []
+        story_location = location.name if location is not None else None
+        persona_name = None
+        persona_description = None
 
-    # Locations: story's own + world's, merged in order.
-    location_ids = list(story.location_ids or []) or None
-    location_ids = _merge_ordered(location_ids, world_location_ids)
-
-    # system_prompt_override: an explicit override passed in wins; otherwise the
-    # story's own. (Stories don't have append_system_prompt on the entity —
-    # that's a chat field — but the context builder accepts it.)
-    system_prompt_override = overrides.get("system_prompt_override")
-    if system_prompt_override is None:
-        system_prompt_override = getattr(story, "system_prompt_override", None)
-
-    primary_character_id = overrides.get("character_id") or (story_char_ids[0] if story_char_ids else None)
-
-    story_snapshot = overrides.get("state_snapshot")
-    if story_snapshot is None and isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot:
-        story_snapshot = story.state_snapshot
-    _story_wc = story_snapshot.get("world_clock") if isinstance(story_snapshot, dict) and isinstance(story_snapshot.get("world_clock"), dict) else {}
-    story_location = overrides.get("story_location") or _story_wc.get("location")
-    story_time = overrides.get("story_time") or _story_wc.get("time_of_day")
-
+    is_bucket = bool(getattr(world, "is_shared_bucket", False)) if world is not None else False
+    explicit_prompt = overrides.get("system_prompt_override")
+    if explicit_prompt is None:
+        explicit_prompt = getattr(story, "system_prompt_override", None)
     kwargs: dict[str, Any] = {
-        "lorebook_ids": (lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None),
+        "lorebook_ids": lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None,
         "location_ids": location_ids or None,
         "persona_name": sanitize_persona_name(persona_name) if persona_name else None,
         "persona_description": persona_description,
-        "world_id": world.id if world is not None else getattr(story, "world_id", None),
-        "active_timeline_id": getattr(story, "timeline_id", None),
-        "story_genre": story.genre,
-        "story_memory": story.memory,
-        "story_pov": story.pov,
+        "world_id": getattr(world, "id", None) if world is not None else world_id,
+        "active_timeline_id": timeline_id,
+        "story_genre": getattr(story, "genre", None),
+        "story_memory": getattr(story, "memory", None),
+        "story_pov": getattr(story, "pov", None),
         "story_scenario": story_scenario,
-        "story_character_ids": story_char_ids or None,
+        "story_character_ids": None,
+        "characters": prompt_characters,
+        "public_cast": public_cast,
+        "character_id": actor_id,
         "story_location": story_location,
         "story_time": story_time,
-        "state_snapshot": story_snapshot,
-        "world_name": world_name,
-        "world_description": world_description,
-        "system_prompt_override": system_prompt_override,
-        "append_system_prompt": getattr(story, "append_system_prompt", None),
-        # The agent variant overlay Laya selected for this turn — see the
-        # chat-side note. It has no entity counterpart, so it comes from the
-        # caller's override.
+        "location_id": location_id,
+        "state_snapshot": snapshot,
+        "world_name": getattr(world, "name", None) if world is not None and not is_bucket else None,
+        "world_description": getattr(world, "description", None) if world is not None and not is_bucket else None,
+        "system_prompt_override": explicit_prompt,
+        "append_system_prompt": overrides.get("append_system_prompt") or getattr(story, "append_system_prompt", None),
         "agent_variant_prompt": overrides.get("agent_variant_prompt"),
+        "viewer": viewer,
+        "catalog": catalog,
+        "cutaway_character_ids": cutaway_ids,
+        "cutaway_location_id": overrides.get("cutaway_location_id") if cutaway_ids is not None else None,
     }
-    if primary_character_id:
-        kwargs["character_id"] = primary_character_id
+    if actor_id:
+        kwargs["active_character_id"] = actor_id
     if "max_context_tokens" in overrides:
         kwargs["max_context_tokens"] = overrides["max_context_tokens"]
     if "include_roleplay_default" in overrides:
         kwargs["include_roleplay_default"] = overrides["include_roleplay_default"]
-    if overrides.get("active_character_id"):
-        kwargs["active_character_id"] = overrides["active_character_id"]
     return kwargs
 
 
@@ -2764,6 +3923,53 @@ def build_context(
 
         raise ValidationError(f"Unknown workspace: {workspace!r}")
 
+    raw_messages = list(messages or [])
+    viewer = kwargs.get("viewer") or "persona"
+    cutaway_ids = kwargs.get("cutaway_character_ids")
+    scope_timeline_id = kwargs.get("active_timeline_id")
+    scope_snapshot = kwargs.get("state_snapshot", getattr(entity, "state_snapshot", None))
+    private_scope = scope_timeline_id or (getattr(entity, "id", None) if workspace == "chat" else None)
+    private_material = _has_private_context(
+        raw_messages,
+        scope_snapshot,
+        timeline_id=private_scope,
+        viewer=viewer,
+    )
+    prompt_messages = raw_messages
+    if not sections_only:
+        from services.chat_utils import history_row_limit
+
+        budget = kwargs.get("max_context_tokens") or default_context_budget(
+            "story_continue" if workspace == "story" else "chat_reply",
+            session=session,
+            target=entity,
+        )
+        history_viewer = (
+            (f"character:{cutaway_ids[0]}" if cutaway_ids else "persona") if cutaway_ids is not None else viewer
+        )
+        active_history = _history_at_owner_head(
+            session,
+            entity,
+            workspace,
+            viewer=history_viewer,
+            limit=history_row_limit(budget),
+            branch_id=overrides.get("branch_id"),
+            at=None if cutaway_ids is not None else _last_user_message(raw_messages),
+        )
+        if active_history is not None:
+            prompt_messages = list(active_history)
+            private_material = _has_private_context(
+                [*raw_messages, *prompt_messages],
+                scope_snapshot,
+                timeline_id=private_scope,
+                viewer=history_viewer,
+            )
+        prompt_messages = _visible_prompt_messages(
+            prompt_messages,
+            viewer=viewer,
+            cutaway_character_ids=cutaway_ids,
+        )
+
     if sections_only:
         sections = build_system_prompt_sections(session, **kwargs)
         sections_text = "\n\n".join(s["content"] for s in sections)
@@ -2771,7 +3977,7 @@ def build_context(
 
     sys_prompt, ctx_msgs, sections = build_chat_context_with_sections(
         session,
-        messages or [],
+        prompt_messages,
         **kwargs,
     )
 
@@ -2782,14 +3988,15 @@ def build_context(
         and entity is not None
         and getattr(entity, "id", None)
         and not kwargs.get("skip_reranker")
+        and kwargs.get("cutaway_character_ids") is None
     ):
         try:
             from services.rag_spaces_service import hybrid_rerank_episodes
 
             _ep_query = ""
-            if messages:
+            if prompt_messages:
                 _ep_query = " ".join(
-                    str(_msg_field(m, "content", "") or "")[:200] for m in list(messages)[-3:]
+                    str(_msg_field(m, "content", "") or "")[:200] for m in prompt_messages[-3:]
                 ).strip()
             _episodes = hybrid_rerank_episodes(
                 session,
@@ -2797,7 +4004,20 @@ def build_context(
                 timeline_id=_ep_timeline_id,
                 query=_ep_query or getattr(entity, "name", "") or "recent events",
                 limit=3,
+                **({"viewer": viewer, "catalog": kwargs.get("catalog")} if _ep_timeline_id else {}),
             )
+            _episodes = [
+                episode
+                for episode in _episodes
+                if _episode_visible(
+                    session,
+                    episode,
+                    timeline_id=_ep_timeline_id,
+                    viewer=viewer,
+                    catalog=kwargs.get("catalog"),
+                    private_material=private_material,
+                )
+            ]
             if _episodes:
                 ep_lines = [f"- Turns {ep.turn_start}-{ep.turn_end}: {ep.summary}" for ep in _episodes]
                 ep_block = "[Past Timeline Episodes — Compressed Story Continuity]\n" + "\n".join(ep_lines)

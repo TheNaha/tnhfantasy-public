@@ -239,6 +239,20 @@ function ChatContextPanel({
                     onSave={onChatUpdate}
                 />
 
+                <details className="glass-panel rounded-xl border border-white/5">
+                    <summary className="min-h-[44px] cursor-pointer list-none px-4 py-3 text-xs font-semibold uppercase tracking-widest text-gray-400 hover:text-gray-200">
+                        Director · Timeline &amp; branches
+                    </summary>
+                    <div className="px-3 pb-3">
+                        <TimelineSpine
+                            kind="chat"
+                            view="director"
+                            ownerId={activeChat?.id}
+                            onForkCreated={(data) => { if (data?.chat_id) selectChat(data.chat_id, data.branch_id); }}
+                        />
+                    </div>
+                </details>
+
                 {/* Scenes */}
                 <div className="glass-panel p-4 rounded-xl border border-white/5">
                     <div className="flex items-center justify-between mb-3">
@@ -582,12 +596,6 @@ function ChatContextPanel({
                     worlds={worlds}
                     onChange={(next) => onChatUpdate({ world_id: next })}
                     queryErrors={queryErrors}
-                />
-
-                <TimelineSpine
-                    kind="chat"
-                    ownerId={activeChat?.id}
-                    onForkCreated={(data) => { if (data?.chat_id) selectChat(data.chat_id, data.branch_id); }}
                 />
 
                 {/* Lorebooks */}

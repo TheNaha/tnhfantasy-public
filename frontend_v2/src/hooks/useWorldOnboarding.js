@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { QUERY_KEYS, buildQueryKey } from '../constants/queryKeys';
 import { invalidateVaultAggregates, reportError } from './useWorldVaultResource';
+import { invalidateTimelineReaders } from './useTimeline';
 import { CHAT_LIST_KEY, CHAT_DETAIL_KEY } from './useChats';
 
 // LLM-driven card/document enrichment + vision passes can legitimately take
@@ -66,11 +67,52 @@ export const useCrossoverPreview = () => {
     });
 };
 
+export const useReviewCard = () => useMutation({
+    mutationFn: (draft) => api.post('/api/v2/world-vault/onboarding/review-card', draft),
+    retry: false,
+});
+
+export const usePreviewWorldAdditions = () => useMutation({
+    mutationFn: ({ worldId, characterId }) => {
+        const payload = { use_ai: true };
+        if (characterId) payload.character_id = characterId;
+        return api.post(
+            `/api/v2/worlds/${encodeURIComponent(worldId)}/re-enrich`,
+            payload,
+            { timeout: ONBOARDING_LLM_TIMEOUT_MS },
+        );
+    },
+    retry: false,
+});
+
+export const useApplyWorldAdditions = () => {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: ({ worldId, baseRevision, reviewId, proposals }) =>
+            api.post(`/api/v2/worlds/${encodeURIComponent(worldId)}/re-enrich/apply`, {
+                base_revision: baseRevision,
+                review_id: reviewId,
+                proposals,
+            }),
+        retry: false,
+        onSuccess: (_result, { worldId }) => {
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.PERSONAS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
+            invalidateTimelineReaders(queryClient);
+        },
+    });
+};
+
 export const useCommitWorldBlueprint = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: (blueprint) =>
-            api.post('/api/v2/world-vault/onboarding/commit', blueprint, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
+            api.post('/api/v2/world-vault/onboarding/commit', blueprint),
+        retry: false,
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });

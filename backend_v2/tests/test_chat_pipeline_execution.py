@@ -43,6 +43,7 @@ from core.entities import (
     MessageKind,
     MessageRole,
     Provider,
+    World,
 )
 from services.decision_schema import DirectorDecisionResult
 from services.job_service import JobService
@@ -93,6 +94,31 @@ def _seed_chat(session: Session, **overrides):
     session.commit()
     session.refresh(chat)
     return chat, char
+
+
+def _seed_bound_chat(session: Session, *, branch_id: str | None = None, **overrides):
+    """Attach a synthetic chat to a live timeline and capture its exact origin."""
+    from services import timeline_service
+    from services.play_guard import play_origin
+
+    world = World(name="Pipeline origin")
+    session.add(world)
+    session.commit()
+    chat, character = _seed_chat(session, world_id=world.id, **overrides)
+    if branch_id is not None:
+        chat.active_branch_id = branch_id
+        session.add(chat)
+        session.flush()
+    timeline = timeline_service.create_timeline(
+        session,
+        world_id=world.id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+        initial_snapshot=chat.state_snapshot or {},
+    )
+    session.flush()
+    return chat, character, timeline, play_origin(timeline, branch_id)
 
 
 def _audit_decision(**overrides) -> DirectorDecisionResult:
@@ -569,6 +595,349 @@ class TestAutonomousChain:
         jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert len(jobs) == 1
         assert jobs[0].metadata_["autonomous_turn_count"] == 3, "the follow-up turn does not know it is the next turn"
+
+
+class TestBoundPipeline:
+    async def test_chain_uses_the_captured_branch_and_secondary_view(self, session, no_enqueue, monkeypatch):
+        from services.pipeline_stages import chain_stage
+
+        branch_id = "branch-bound"
+        chat, primary, _timeline, origin = _seed_bound_chat(session, branch_id=branch_id, max_autonomous_turns=4)
+        secondary = Character(
+            id=str(uuid.uuid4()),
+            name="Niko",
+            world_id=chat.world_id,
+            presence_kind="person",
+        )
+        session.add(secondary)
+        chat.additional_character_ids = [secondary.id]
+        chat.state_snapshot = {
+            "scene_character_ids": [primary.id, secondary.id],
+            "fate_check_enabled": True,
+            "fate_outcome_override": "critical_success",
+        }
+        session.add(chat)
+        primary_private = Message(
+            id=str(uuid.uuid4()),
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=primary.id,
+            content="primary-only memory",
+            message_metadata={"audience": [f"character:{primary.id}"]},
+        )
+        secondary_visible = Message(
+            id=str(uuid.uuid4()),
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=secondary.id,
+            content="Niko remembers the red umbrella",
+            message_metadata={"audience": [f"character:{secondary.id}"]},
+        )
+        session.add_all([primary_private, secondary_visible])
+        session.flush()
+
+        history_calls = []
+
+        def history_at_head(_session, _chat, *, branch_id, viewer, limit, offset=0, tail=True, q=None):
+            history_calls.append((branch_id, viewer))
+            return [primary_private, secondary_visible]
+
+        actor_contexts = []
+
+        def build_actor_context(_session, _workspace, _chat, messages=None, **overrides):
+            actor_contexts.append(overrides)
+            return (
+                "",
+                [
+                    {
+                        "role": message.role.value if hasattr(message.role, "value") else str(message.role),
+                        "content": message.content,
+                    }
+                    for message in (messages or [])
+                ],
+                [],
+            )
+
+        monkeypatch.setattr("services.chat_utils.history_at_head", history_at_head, raising=False)
+        monkeypatch.setattr("services.context_builder.build_context", build_actor_context)
+        chain_decision = _audit_decision(
+            workflow_stage="chaining",
+            next_speaker="secondary_character",
+            continue_chain_probability=0.99,
+        )
+        triage_decision = _audit_decision(workflow_stage="triage", next_speaker="secondary_character")
+        chain_eval = AsyncMock(return_value=chain_decision)
+        triage_eval = AsyncMock(return_value=triage_decision)
+        monkeypatch.setattr("services.decision_service.DecisionService.evaluate_turn_chaining", chain_eval)
+        monkeypatch.setattr("services.decision_service.DecisionService.evaluate_pre_generation_triage", triage_eval)
+
+        await chain_stage(
+            {
+                "session": session,
+                "job_service": JobService(session),
+                "chat_id": chat.id,
+                "character_id": primary.id,
+                "last_speaker": "character",
+                "current_turns": 1,
+                "max_turns": 4,
+                "autonomy_level": "balanced",
+                "branch_id": "wrong-branch",
+                "chat": chat,
+                "job_meta": {"branch_id": "wrong-branch"},
+                "play_origin": origin,
+                "commit_id": origin["head_commit_id"],
+                "elapsed_ticks": 0,
+                "is_cutaway": False,
+            }
+        )
+
+        jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
+        assert len(jobs) == 1
+        child = jobs[0]
+        assert child.metadata_["branch_id"] == branch_id
+        assert child.metadata_["character_id"] == secondary.id
+        assert child.metadata_["commit_id"] == origin["head_commit_id"]
+        assert child.metadata_["play_origin"] == origin
+        assert child.metadata_["elapsed_ticks"] == 0
+        assert child.metadata_["is_cutaway"] is False
+        assert (branch_id, "director") in history_calls
+        assert (branch_id, f"character:{secondary.id}") in history_calls
+        assert actor_contexts[-1]["viewer"] == f"character:{secondary.id}"
+        assert actor_contexts[-1]["active_character_id"] == secondary.id
+        workflow_text = "\n".join(message.get("content", "") for message in child.workflow["messages"])
+        assert "Niko remembers the red umbrella" in workflow_text
+        assert "primary-only memory" not in workflow_text
+        for evaluation in (chain_eval, triage_eval):
+            fate_snapshot = evaluation.await_args.kwargs["state_snapshot"]
+            assert fate_snapshot["fate_check_enabled"] is False
+            assert "fate_outcome_override" not in fate_snapshot
+        assert chat.state_snapshot["fate_outcome_override"] == "critical_success"
+        no_enqueue.assert_awaited()
+
+    async def test_continuation_retry_keeps_its_captured_origin(self, session, no_enqueue, monkeypatch):
+        from services import pipeline_stages
+
+        branch_id = "branch-continuation"
+        chat, character, _timeline, origin = _seed_bound_chat(session, branch_id=branch_id)
+        job_service = JobService(session)
+        source_job = await job_service.create_job(
+            task_type="llm",
+            workflow={"messages": [], "type": "chat_reply"},
+            metadata={"chat_id": chat.id, "character_id": character.id, "type": "chat_reply"},
+        )
+        history_calls = []
+
+        def history_at_head(_session, _chat, *, branch_id, viewer, limit, offset=0, tail=True, q=None):
+            history_calls.append((branch_id, viewer))
+            return []
+
+        context_calls = []
+
+        def build_context(_session, _workspace, _chat, _messages=None, **overrides):
+            context_calls.append(overrides)
+            return "", [], []
+
+        monkeypatch.setattr("services.chat_utils.history_at_head", history_at_head, raising=False)
+        monkeypatch.setattr("services.context_builder.build_context", build_context)
+
+        continuation_id = await pipeline_stages._enqueue_continuation(
+            {
+                "session": session,
+                "chat": chat,
+                "character": character,
+                "character_id": character.id,
+                "chat_id": chat.id,
+                "job": source_job,
+                "job_meta": {"branch_id": "wrong-branch", "continuation_count": 0},
+                "job_service": job_service,
+                "assistant_content": "The lantern guttered out—",
+                "continuation_count": 0,
+                "branch_id": "wrong-branch",
+                "play_origin": origin,
+                "commit_id": origin["head_commit_id"],
+                "elapsed_ticks": 0,
+                "is_cutaway": False,
+            },
+            finish_reason="length",
+        )
+
+        assert continuation_id is not None
+        child = session.get(Job, continuation_id)
+        assert child.metadata_["branch_id"] == branch_id
+        assert child.metadata_["commit_id"] == origin["head_commit_id"]
+        assert child.metadata_["play_origin"] == origin
+        assert child.metadata_["elapsed_ticks"] == 0
+        assert child.metadata_["continuation_of_job_id"] == source_job.id
+        assert (branch_id, f"character:{character.id}") in history_calls
+        assert context_calls[-1]["viewer"] == f"character:{character.id}"
+        assert any("The lantern guttered out—" in message["content"] for message in child.workflow["messages"])
+        no_enqueue.assert_awaited()
+
+    async def test_chain_suppresses_a_superseded_origin(self, session, no_enqueue, monkeypatch):
+        from services.pipeline_stages import chain_stage
+
+        chat, character, timeline, origin = _seed_bound_chat(session)
+        timeline.play_version += 1
+        session.add(timeline)
+        session.flush()
+        chain_eval = AsyncMock(return_value=_audit_decision(continue_chain_probability=0.99))
+        monkeypatch.setattr("services.decision_service.DecisionService.evaluate_turn_chaining", chain_eval)
+
+        await chain_stage(
+            {
+                "session": session,
+                "job_service": JobService(session),
+                "chat_id": chat.id,
+                "character_id": character.id,
+                "current_turns": 1,
+                "max_turns": 4,
+                "autonomy_level": "balanced",
+                "play_origin": origin,
+            }
+        )
+
+        chain_eval.assert_not_awaited()
+        assert session.exec(select(Job).where(Job.task_type == "llm")).all() == []
+        no_enqueue.assert_not_awaited()
+
+    async def test_statekeeper_enqueue_uses_the_bound_moment(self, session, monkeypatch):
+        from services.pipeline_stages import update_stage
+
+        branch_id = "branch-updater"
+        chat, character, _timeline, origin = _seed_bound_chat(session, branch_id=branch_id)
+        enqueue = AsyncMock(return_value="state-job")
+        monkeypatch.setattr("services.updater_service.enqueue_state_updater_if_needed", enqueue)
+        ctx = {
+            "session": session,
+            "job_service": JobService(session),
+            "chat": chat,
+            "character": character,
+            "chat_id": chat.id,
+            "character_id": character.id,
+            "audit_decision": _audit_decision(
+                should_run_updater=True,
+                triggered_gates=["gate_character_mood"],
+                updater_gates={"gate_character_mood": 0.9},
+            ),
+            "current_turns": 1,
+            "branch_id": "wrong-branch",
+            "job_meta": {"branch_id": "wrong-branch"},
+            "play_origin": origin,
+            "commit_id": origin["head_commit_id"],
+            "elapsed_ticks": 0,
+            "is_cutaway": False,
+        }
+
+        await update_stage(ctx)
+
+        kwargs = enqueue.await_args.kwargs
+        assert kwargs["branch_id"] == branch_id
+        assert kwargs["commit_id"] == origin["head_commit_id"]
+        assert kwargs["play_origin"] == origin
+        assert kwargs["elapsed_ticks"] == 0
+        assert ctx["updater_job_id"] == "state-job"
+
+    async def test_statekeeper_enqueue_skips_a_superseded_origin(self, session, monkeypatch):
+        from services.pipeline_stages import update_stage
+
+        chat, character, timeline, origin = _seed_bound_chat(session)
+        timeline.play_version += 1
+        session.add(timeline)
+        session.flush()
+        enqueue = AsyncMock(return_value="state-job")
+        monkeypatch.setattr("services.updater_service.enqueue_state_updater_if_needed", enqueue)
+        ctx = {
+            "session": session,
+            "job_service": JobService(session),
+            "chat": chat,
+            "character": character,
+            "chat_id": chat.id,
+            "character_id": character.id,
+            "audit_decision": _audit_decision(should_run_updater=True),
+            "play_origin": origin,
+        }
+
+        await update_stage(ctx)
+
+        enqueue.assert_not_awaited()
+        assert ctx["halt_reason"] == "superseded"
+
+    async def test_director_off_does_not_dispatch_the_statekeeper(self, session, monkeypatch):
+        from services.pipeline_stages import update_stage
+
+        chat, character, _timeline, origin = _seed_bound_chat(session)
+        chat.director_enabled = False
+        session.add(chat)
+        session.flush()
+        enqueue = AsyncMock(return_value="state-job")
+        monkeypatch.setattr("services.updater_service.enqueue_state_updater_if_needed", enqueue)
+
+        ctx = {
+            "session": session,
+            "job_service": JobService(session),
+            "chat": chat,
+            "character": character,
+            "chat_id": chat.id,
+            "character_id": character.id,
+            "audit_decision": _audit_decision(should_run_updater=True),
+            "play_origin": origin,
+        }
+        await update_stage(ctx)
+
+        enqueue.assert_not_awaited()
+        assert ctx["halt_reason"] == "director_disabled"
+        assert ctx["chain_payload"] is None
+
+    async def test_cutaway_does_not_continue_a_truncated_reply(self, session, no_enqueue, monkeypatch):
+        from services import pipeline_stages
+
+        chat, character = _seed_chat(session)
+        continuation = AsyncMock(return_value="continuation-job")
+        monkeypatch.setattr(pipeline_stages, "_enqueue_continuation", continuation)
+        monkeypatch.setattr(
+            "services.decision_service.DecisionService.evaluate_post_generation_audit",
+            AsyncMock(return_value=_audit_decision(is_complete=False)),
+        )
+        monkeypatch.setattr("services.updater_service.record_director_decision", lambda *_args, **_kwargs: {})
+
+        await pipeline_stages.audit_stage(
+            {
+                "session": session,
+                "chat": chat,
+                "character": character,
+                "chat_id": chat.id,
+                "assistant_content": "A cutaway passage that hit the token limit.",
+                "final_result": {"finish_reason": "length"},
+                "outputs": [{"finish_reason": "length"}],
+                "continuation_count": 0,
+                "is_cutaway": True,
+            }
+        )
+
+        continuation.assert_not_awaited()
+        no_enqueue.assert_not_awaited()
+
+    async def test_runner_stops_before_stale_stage_and_after_an_active_one(self, session, monkeypatch):
+        from services import pipeline_runner
+
+        _chat, _character, timeline, origin = _seed_bound_chat(session)
+        executor = AsyncMock(return_value="ran")
+        monkeypatch.setattr(pipeline_runner, "resolve_executor", lambda _key: executor)
+
+        active_ctx = {"session": session, "play_origin": origin}
+        assert await pipeline_runner.run_stage("audit", active_ctx) == "ran"
+        assert active_ctx["result:audit"] == "ran"
+        executor.assert_awaited_once()
+
+        timeline.play_version += 1
+        session.add(timeline)
+        session.flush()
+        stale_ctx = {"session": session, "play_origin": origin}
+        assert await pipeline_runner.run_stage("audit", stale_ctx) is None
+        assert stale_ctx["halt_reason"] == "superseded"
+        executor.assert_awaited_once()
 
 
 # --------------------------------------------------------------------------

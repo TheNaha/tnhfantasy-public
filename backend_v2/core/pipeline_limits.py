@@ -118,6 +118,11 @@ DEFAULT_SCENE_GRAPH_BUDGET = 4.0
 # the per-task session reads inside the call then interleave at most 3-wide
 # (and only at await points, never mid-flush).
 STRUCTURED_LLM_CONCURRENCY = 5
+
+# One utility decision shared across all ambiguous developments in the same interval.
+WORLD_DECISION_TOKENS = 1600
+WORLD_DECISION_TIMEOUT_SECONDS = 15.0
+WORLD_DECISION_MAX_OPERATIONS = 8
 STRUCTURED_LLM_TIMEOUT_SECONDS = 180.0
 STRUCTURED_LLM_REPAIR_TIMEOUT_SECONDS = 240.0
 STRUCTURED_LLM_MAX_REPAIRS = 1

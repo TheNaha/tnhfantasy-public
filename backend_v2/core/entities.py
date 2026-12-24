@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, ClassVar, Optional
 
-from sqlalchemy import JSON, Index, UniqueConstraint, BigInteger
+from sqlalchemy import JSON, BigInteger, CheckConstraint, DateTime, Index, UniqueConstraint, TypeDecorator
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.mutable import MutableList
@@ -2214,6 +2214,33 @@ class World(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class WorldEnrichment(SQLModel, table=True):
+    """Accepted catalog additions. Played moments pin a revision independently of their play version."""
+
+    __tablename__ = "world_enrichments"
+    __table_args__ = (
+        UniqueConstraint("world_id", "version", name="uq_world_enrichment_version"),
+        CheckConstraint("version > 0", name="ck_world_enrichment_positive"),
+    )
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    world_id: str = Field(foreign_key="worlds.id", ondelete="CASCADE")
+    version: int = Field(gt=0)
+    changes: dict[str, Any] = Field(sa_column=Column(JSONColumn, nullable=False))
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True), nullable=False)
+    )
+
+
+class _WorldEvents(TypeDecorator):
+    """Legacy commits predate event capture; don't backfill otherwise immutable rows."""
+
+    impl = JSONColumn
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return [] if value is None else value
+
+
 class Timeline(SQLModel, table=True):
     """One lived trajectory through a World — the branch unit.
 
@@ -2253,6 +2280,8 @@ class Timeline(SQLModel, table=True):
     start_location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)
     start_location_label: str = Field(default="Starting Scene")
     status: str = Field(default="active", index=True)  # "active" | "archived"
+    last_played_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    play_version: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -2288,6 +2317,7 @@ class TimelineCommit(SQLModel, table=True):
     message_id: str | None = Field(default=None, foreign_key="messages.id", index=True)
     beat_id: str | None = Field(default=None, foreign_key="story_beats.id", index=True)
     snapshot_after: dict | None = Field(default=None, sa_column=Column(JSONColumn))
+    world_events: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(_WorldEvents()))
     clock_day: int | None = Field(default=None)
     clock_phase: str | None = Field(default=None)
     clock_tick: int | None = Field(default=None)
@@ -2414,4 +2444,5 @@ class TimelineEpisode(SQLModel, table=True):
     turn_start: int = Field(default=1)
     turn_end: int = Field(default=1)
     summary: str = Field(sa_column=Column(Text))
+    audience: list[str] | None = Field(default=None, sa_column=Column(JSONColumn))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

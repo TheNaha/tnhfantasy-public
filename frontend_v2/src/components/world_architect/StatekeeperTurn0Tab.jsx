@@ -8,6 +8,7 @@ import ClockDial from '../chat/WorldClock';
 
 export default function StatekeeperTurn0Tab({
     snapshot = {},
+    calendar = null,
     lockedFields = [],
     onChangeSnapshot,
     onToggleLock,
@@ -32,11 +33,7 @@ export default function StatekeeperTurn0Tab({
         });
     };
 
-    // Tick is authoritative in the editor: choosing a phase jumps to its
-    // band start; scrubbing the dial/slider derives the phase back. The
-    // blueprint has no world yet, so bands come from the default calendar
-    // (the same resolution seeding applies when no world is resolvable).
-    const wcCal = resolveCalendar(null);
+    const wcCal = resolveCalendar(calendar);
     const wcTick = Number.isFinite(snapshot.world_clock?.tick)
         ? snapshot.world_clock.tick
         : tickOfPhase(wcCal, snapshot.world_clock?.time_of_day);
@@ -119,6 +116,7 @@ export default function StatekeeperTurn0Tab({
                     <button
                         type="button"
                         onClick={onSynthesizeTurn0}
+                        hidden={!onSynthesizeTurn0}
                         disabled={isSynthesizing}
                         className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm disabled:opacity-50"
                         title="Synthesize Turn-0 state values using LLM while preserving locked fields"
@@ -323,6 +321,7 @@ export default function StatekeeperTurn0Tab({
                         <input
                             type="text"
                             value={snapshot.world_clock?.location || ''}
+                            readOnly={!!calendar}
                             onChange={(e) => handleClockChange('location', e.target.value)}
                             placeholder="Starting Location"
                             className="bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1 text-2xs text-gray-200"

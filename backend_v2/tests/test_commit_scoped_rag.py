@@ -62,9 +62,7 @@ def _seed_world_with_timeline(session: Session):
     session.add(chat)
     session.flush()
 
-    tl = timeline_service.create_timeline(
-        session, world_id=w.id, kind="chat", chat_id=chat.id, name="Main Run"
-    )
+    tl = timeline_service.create_timeline(session, world_id=w.id, kind="chat", chat_id=chat.id, name="Main Run")
     chat.timeline_id = tl.id
     session.add(chat)
     session.commit()
@@ -190,9 +188,7 @@ class TestCommitScopedRagAndRewind:
         )
         session.add(chat_b)
         session.flush()
-        fork_b = timeline_service.fork_timeline(
-            session, tl_a, at_commit=a1, new_name="Branch B", chat_id=chat_b.id
-        )
+        fork_b = timeline_service.fork_timeline(session, tl_a, at_commit=a1, new_name="Branch B", chat_id=chat_b.id)
         b1 = timeline_service.append_commit(session, fork_b, kind="chat_turn", summary="B1")
 
         mem_a1 = CharacterMemory(
@@ -232,6 +228,22 @@ class TestContextCohesionAndLenses:
             },
         )
         session.add(story)
+        session.flush()
+        tl.story_id = story.id
+        # This is a shared life: confirm presence at the actual moment, not
+        # from a schedule or a Story-only cache.
+        timeline_service.append_commit(
+            session,
+            tl,
+            kind="travel",
+            sealed=True,
+            snapshot_after={
+                "world_clock": {"day": 1, "tick": 720, "location_id": loc_b.id, "location": loc_b.name},
+                "scene_character_ids": [char.id],
+            },
+        )
+        story.location_ids = [loc_a.id, loc_b.id]
+        story.state_snapshot = {"world_clock": {"location_id": loc_a.id, "location": loc_a.name}}
         session.commit()
 
         kwargs = story_context_kwargs(story, session=session)
@@ -252,6 +264,7 @@ class TestContextCohesionAndLenses:
             turn_start=1,
             turn_end=6,
             summary="Secured the northern watchtower lantern.",
+            audience=["persona"],
         )
         session.add(ep)
         story = Story(

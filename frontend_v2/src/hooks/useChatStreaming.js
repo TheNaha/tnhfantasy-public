@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useWebSocket, EventTypes } from '../api/websocket';
@@ -6,9 +6,131 @@ import { getStreamingJob, setStreamingJob, clearStreamingJob } from './useStream
 import { jobMetadata, JOB_STATUS, isTerminalJobStatus } from '../utils/jobStatus';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { DIRECTOR_TRACES_KEY } from './usePipeline';
+import { matchesMessageQueryScope } from './useMessages';
+
+const streamActiveKey = (chatId) => ['streaming', 'active', chatId];
+
+function resolveJobScope(job, existing) {
+    const meta = jobMetadata(job);
+    const origin = meta.play_origin ?? existing?.playOrigin ?? null;
+    const disposition = meta.world_disposition ?? existing?.worldDisposition ?? null;
+    const source = meta.source ?? existing?.jobSource ?? null;
+    const kind = meta.type ?? meta.workflow_type ?? job?.task_type ?? existing?.jobKind ?? null;
+    return {
+        chatId: meta.chat_id ?? existing?.chatId ?? null,
+        timelineId: origin?.timeline_id ?? meta.timeline_id ?? existing?.timelineId ?? null,
+        worldId: meta.world_id ?? origin?.world_id ?? existing?.worldId ?? null,
+        branchId: origin?.branch_id ?? meta.branch_id ?? existing?.branchId ?? null,
+        playOrigin: origin,
+        worldDisposition: disposition,
+        isCutaway: Boolean(meta.is_cutaway || meta.visibility === 'offscreen_cutaway' || meta.cutaway_mode || existing?.isCutaway),
+        isBookOnly: Boolean(meta.book_only || meta.skip_state_update || existing?.isBookOnly),
+        needsReview: Boolean(meta.needs_review || meta.rejected || disposition === 'needs_review' || existing?.needsReview),
+        authorOnly: Boolean(meta.author_only || meta.author_view_only || meta.mode === 'author' || existing?.authorOnly),
+        visibility: meta.visibility ?? existing?.visibility ?? null,
+        background: meta.background ?? existing?.background ?? false,
+        jobSource: source,
+        jobKind: kind,
+        isStateUpdater: ['state_updater', 'story_state_updater'].includes(source)
+            || ['state_updater', 'story_state_updater'].includes(kind),
+    };
+}
+
+function streamScopeData(scope) {
+    return {
+        ...(scope.timelineId ? { timelineId: scope.timelineId } : {}),
+        ...(scope.worldId ? { worldId: scope.worldId } : {}),
+        ...(scope.branchId ? { branchId: scope.branchId } : {}),
+        ...(scope.playOrigin ? { playOrigin: scope.playOrigin } : {}),
+        ...(scope.worldDisposition ? { worldDisposition: scope.worldDisposition } : {}),
+        ...(scope.isCutaway ? { isCutaway: true } : {}),
+        ...(scope.isBookOnly ? { isBookOnly: true } : {}),
+        ...(scope.needsReview ? { needsReview: true } : {}),
+        ...(scope.authorOnly ? { authorOnly: true } : {}),
+        ...(scope.visibility ? { visibility: scope.visibility } : {}),
+        ...(scope.background ? { background: true } : {}),
+        ...(scope.jobSource ? { jobSource: scope.jobSource } : {}),
+        ...(scope.isStateUpdater ? { isStateUpdater: true } : {}),
+    };
+}
+
+function isSuperseded(scope) {
+    return scope.worldDisposition === 'superseded';
+}
+
+function isPrivateToDirector(scope) {
+    return scope.isCutaway || scope.isBookOnly || scope.needsReview || scope.authorOnly;
+}
+
+function isInCurrentOwner(scope, current) {
+    if (!scope.chatId) return false;
+    if (scope.chatId !== current.activeChatId) return false;
+    if (current.timelineId && scope.timelineId && scope.timelineId !== current.timelineId) return false;
+    if (current.worldId && scope.worldId && scope.worldId !== current.worldId) return false;
+    return true;
+}
+
+function canStreamJob(scope, current) {
+    return !isSuperseded(scope)
+        && isInCurrentOwner(scope, current)
+        && (current.view !== 'play' || !isPrivateToDirector(scope));
+}
+
+function removeVisibleStream(queryClient, jobId, ...chatIds) {
+    if (!jobId) return;
+    queryClient.removeQueries({ queryKey: ['streaming', jobId], exact: true });
+    for (const chatId of new Set(chatIds.filter(Boolean))) {
+        const key = streamActiveKey(chatId);
+        const active = queryClient.getQueryData(key);
+        if (Array.isArray(active) && active.some((entry) => entry._jobId === jobId)) {
+            queryClient.setQueryData(key, active.filter((entry) => entry._jobId !== jobId));
+        }
+    }
+}
+
+function invalidateWorldList(queryClient, worldId) {
+    if (worldId) queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS), exact: true });
+}
+
+function invalidateWorldReaders(queryClient, worldId, timelineId) {
+    if (!worldId) return;
+    invalidateWorldList(queryClient, worldId);
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'dashboard', timelineId || 'latest') });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'presence', timelineId || 'canon') });
+}
+
+function invalidateOwnerReaders(queryClient, { chatId, timelineId, worldId, view }) {
+    if (chatId) {
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, chatId), exact: true });
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, chatId, 'timeline'), exact: true });
+        queryClient.invalidateQueries({ queryKey: ['chronicle-recap', chatId, view], exact: true });
+        queryClient.invalidateQueries({ queryKey: ['chronicle-book', chatId], exact: true });
+    }
+    if (timelineId) {
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, 'scene', timelineId, view) });
+    }
+    invalidateWorldReaders(queryClient, worldId, timelineId);
+}
+
+function invalidateMessageReader(queryClient, { chatId, branchId, view }) {
+    if (!chatId) return;
+    queryClient.invalidateQueries({
+        queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatId),
+        predicate: ({ queryKey }) => matchesMessageQueryScope(queryKey, { chatId, branchId, view }),
+    });
+}
+
+function invalidateAuthorReaders(queryClient, { chatId, branchId }) {
+    invalidateMessageReader(queryClient, { chatId, branchId, view: 'director' });
+    queryClient.invalidateQueries({ queryKey: ['chronicle-recap', chatId, 'director'], exact: true });
+    queryClient.invalidateQueries({ queryKey: ['chronicle-book', chatId], exact: true });
+}
 
 export function useChatStreaming({
     activeChatId,
+    view = 'play',
+    timelineId = null,
+    worldId = null,
     suggestJobIdRef,
     setMessage,
     setSuggestJobId,
@@ -28,6 +150,8 @@ export function useChatStreaming({
     // saved") deliberately does not carry over: a chat reply is NOT saved until
     // its world-integration consumer writes the Message row, so claiming it is
     // would be a lie at exactly the moment the user relies on it.
+    const currentScopeRef = useRef(null);
+    currentScopeRef.current = { activeChatId, view, timelineId, worldId };
     const CHAT_STALL_MS = 300000;
     // One timer PER JOB, not one per hook.
     //
@@ -66,14 +190,28 @@ export function useChatStreaming({
             // this used to read `['streaming', 'jobs']` - a key nothing ever
             // writes - so the list was always empty, the stall was never
             // cleared, and the "X is thinking…" bubble stayed until reload.
-            clearStreamingJob(queryClient, jobId);
-            toast.error(
-                'Generation stalled. No reply was saved — sending again will restart it.'
-            );
+            const tracked = getStreamingJob(queryClient, jobId);
+            const visible = tracked && canStreamJob(resolveJobScope({}, tracked), currentScopeRef.current);
+            clearStreamingJob(queryClient, jobId, tracked?.chatId);
+            if (visible) {
+                toast.error(
+                    'Generation stalled. No reply was saved — sending again will restart it.'
+                );
+            }
         }, CHAT_STALL_MS));
     }, [queryClient]);
 
     useEffect(() => () => clearStallTimer(), [clearStallTimer]);
+
+    useLayoutEffect(() => {
+        if (!activeChatId) return;
+        const active = queryClient.getQueryData(streamActiveKey(activeChatId)) || [];
+        for (const entry of active) {
+            if (canStreamJob(resolveJobScope({}, entry), currentScopeRef.current)) continue;
+            clearStallTimer(entry._jobId);
+            removeVisibleStream(queryClient, entry._jobId, activeChatId);
+        }
+    }, [activeChatId, view, timelineId, worldId, queryClient, clearStallTimer]);
 
     useEffect(() => {
         const getJob = (event) => event?.data?.job || {};
@@ -84,13 +222,52 @@ export function useChatStreaming({
         const resolveProgress = (j, fallback = null) =>
             j?.progress > 0 ? j.progress : (j?.overall_progress ?? j?.progress ?? fallback);
 
+        const refreshedStatekeepers = new Set();
+        const refreshStatekeeper = (job, scope) => {
+            if (!scope.isStateUpdater || !job.id || refreshedStatekeepers.has(job.id)) return;
+            if (isSuperseded(scope) || scope.needsReview) return;
+            const current = currentScopeRef.current;
+            if (scope.chatId === current.activeChatId && !isInCurrentOwner(scope, current)) return;
+            refreshedStatekeepers.add(job.id);
+            const timelineId = scope.timelineId || (scope.chatId === current.activeChatId ? current.timelineId : null);
+            const worldId = scope.worldId || (scope.chatId === current.activeChatId ? current.worldId : null);
+            const view = scope.chatId === current.activeChatId ? current.view : 'play';
+            if (isPrivateToDirector(scope) && view === 'play') {
+                invalidateAuthorReaders(queryClient, { chatId: scope.chatId, branchId: scope.branchId });
+                invalidateWorldList(queryClient, worldId);
+                if (timelineId) {
+                    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, 'scene', timelineId, 'play') });
+                }
+                return;
+            }
+            invalidateOwnerReaders(queryClient, {
+                chatId: scope.chatId,
+                timelineId,
+                worldId,
+                view,
+            });
+        };
+
         const applyStreamUpdate = (job) => {
             const streamText = job.text ?? job.message ?? null;
             const meta = jobMetadata(job);
             const eventId = job.id ?? null;
+            const existingJob = getStreamingJob(queryClient, eventId);
+            const scope = resolveJobScope(job, existingJob);
+            const eventChatId = scope.chatId;
 
             const isSuggestion = eventId === suggestJobIdRef.current || !!meta.is_suggestion;
             if (isSuggestion) {
+                const current = currentScopeRef.current;
+                const belongsToSuggestion = eventId === suggestJobIdRef.current
+                    && !isSuperseded(scope)
+                    && (!scope.chatId || isInCurrentOwner(scope, current))
+                    && (current.view !== 'play' || !isPrivateToDirector(scope));
+                if (!belongsToSuggestion && !canStreamJob(scope, current)) {
+                    if (eventId) clearStallTimer(eventId);
+                    removeVisibleStream(queryClient, eventId, eventChatId, existingJob?.chatId);
+                    return;
+                }
                 if (streamText) setMessage(streamText);
                 return;
             }
@@ -104,9 +281,13 @@ export function useChatStreaming({
             // `background: true` in the workflow, which `job_metadata` copies
             // onto the event payload, and the terminal path drops them too.
             if (meta.background) return;
+            if (scope.background || scope.isStateUpdater) return;
+            if (!canStreamJob(scope, currentScopeRef.current)) {
+                if (eventId) clearStallTimer(eventId);
+                removeVisibleStream(queryClient, eventId, eventChatId, existingJob?.chatId);
+                return;
+            }
 
-            const existingJob = getStreamingJob(queryClient, eventId);
-            const eventChatId = meta.chat_id || existingJob?.chatId;
             // A cross-provider fallback discards partial output and restarts
             // the turn on the next target. Clear the bubble instead of letting
             // the old provider's tokens sit in front of the new reply.
@@ -120,6 +301,7 @@ export function useChatStreaming({
                     chatId: eventChatId,
                     type: meta.workspace || existingJob?.type,
                     taskType: job.task_type ?? existingJob?.taskType ?? null,
+                    ...streamScopeData(scope),
                 });
                 armStallTimer(eventId);
                 return;
@@ -145,6 +327,7 @@ export function useChatStreaming({
                     directorDecision: existingJob?.directorDecision || meta.context_trace?.director_decision || null,
                     contextTrace: existingJob?.contextTrace || meta.context_trace || null,
                     continuationOfJobId: meta.continuation_of_job_id || existingJob?.continuationOfJobId || null,
+                    ...streamScopeData(scope),
                 });
                 // Every token is proof of life. `armStallTimer` clears any
                 // previous timer before setting a new one, so this is a reset
@@ -179,22 +362,27 @@ export function useChatStreaming({
             // must never enter the visible streaming cache or lock the composer.
             if (meta.background) return;
 
-            // No-op if we are already tracking this job.
             const existing = getStreamingJob(queryClient, eventId);
-            if (existing) return;
+            const scope = resolveJobScope(job, existing);
+            const eventChatId = scope.chatId;
+            if (scope.background || scope.isStateUpdater) return;
+            if (!canStreamJob(scope, currentScopeRef.current)) {
+                clearStallTimer(eventId);
+                removeVisibleStream(queryClient, eventId, eventChatId, existing?.chatId);
+                return;
+            }
 
-            const eventChatId = meta.chat_id || null;
             setStreamingJob(queryClient, eventId, {
-                // The backend's status, not a spelling of our own. The
-                // `job.created` event carries the job's whole representation,
-                // and its status is `pending` - which is what "queued" meant,
-                // said in the one vocabulary the project has.
-                status: job.status ?? JOB_STATUS.PENDING,
+                ...existing,
+                // The backend's status and metadata are authoritative; preserve
+                // an already-started local bubble when JOB_CREATED arrives late.
+                status: job.status ?? existing?.status ?? JOB_STATUS.PENDING,
                 chatId: eventChatId,
-                type: meta.workspace,
-                taskType: job.task_type ?? null,
-                progress: resolveProgress(job),
-                continuationOfJobId: meta.continuation_of_job_id || null,
+                type: meta.workspace || existing?.type,
+                taskType: job.task_type ?? existing?.taskType ?? null,
+                progress: resolveProgress(job, existing?.progress ?? null),
+                continuationOfJobId: meta.continuation_of_job_id || existing?.continuationOfJobId || null,
+                ...streamScopeData(scope),
             });
 
             // Arm the watchdog at CREATION, so a stream that never produces a
@@ -219,21 +407,32 @@ export function useChatStreaming({
             if (!eventId) return;
 
             const existing = getStreamingJob(queryClient, eventId);
-            if (!existing) return;
-
+            const scope = resolveJobScope(job, existing);
             if (isTerminalJobStatus(job.status)) {
                 pendingStream.delete(eventId);
-                clearStreamingJob(queryClient, eventId, meta.chat_id || existing.chatId);
+                clearStreamingJob(queryClient, eventId, scope.chatId);
                 clearStallTimer(eventId);
+                if (job.status === JOB_STATUS.COMPLETED) refreshStatekeeper(job, scope);
+                return;
+            }
+            if (scope.background || scope.isStateUpdater) {
+                removeVisibleStream(queryClient, eventId, scope.chatId, existing?.chatId);
+                return;
+            }
+            if (!existing) return;
+            if (!canStreamJob(scope, currentScopeRef.current)) {
+                clearStallTimer(eventId);
+                removeVisibleStream(queryClient, eventId, scope.chatId, existing.chatId);
                 return;
             }
 
             setStreamingJob(queryClient, eventId, {
                 status: job.status ?? existing.status,
-                chatId: meta.chat_id || existing.chatId,
+                chatId: scope.chatId,
                 type: existing.type ?? meta.workspace,
                 taskType: job.task_type ?? existing.taskType,
-                progress: existing.progress ?? resolveProgress(job)
+                progress: existing.progress ?? resolveProgress(job),
+                ...streamScopeData(scope),
             });
         });
 
@@ -245,7 +444,14 @@ export function useChatStreaming({
             if (meta.background) return;
 
             const existing = getStreamingJob(queryClient, eventId);
-            const eventChatId = meta.chat_id || existing?.chatId;
+            const scope = resolveJobScope(job, existing);
+            const eventChatId = scope.chatId;
+            if (scope.background || scope.isStateUpdater) return;
+            if (!canStreamJob(scope, currentScopeRef.current)) {
+                clearStallTimer(eventId);
+                removeVisibleStream(queryClient, eventId, eventChatId, existing?.chatId);
+                return;
+            }
 
             // Reflect the post-process phase instead of hanging on "Preparing generation…".
             const phase = job.phase ?? meta.phase ?? null;
@@ -265,7 +471,8 @@ export function useChatStreaming({
                 chatId: eventChatId,
                 type: existing?.type ?? meta.workspace,
                 taskType: job.task_type ?? existing?.taskType ?? null,
-                progress
+                progress,
+                ...streamScopeData(scope)
             });
         });
 
@@ -276,92 +483,112 @@ export function useChatStreaming({
 
             if (eventId) pendingStream.delete(eventId);
 
+            const existingJob = getStreamingJob(queryClient, eventId);
+            const scope = resolveJobScope(job, existingJob);
+            const eventChatId = scope.chatId;
+            const current = currentScopeRef.current;
             const isSuggestion = eventId === suggestJobIdRef.current || !!meta.is_suggestion;
             if (isSuggestion) {
-                // A suggestion is armed at `job.created` like any other LLM job,
-                // so its watchdog has to be cleared here too — otherwise it
-                // fires 300s after a SUCCESSFUL suggestion and toasts "No reply
-                // was saved". Masked while the watchdog was one timer per hook;
-                // per-job it is a false alarm on every suggestion.
                 if (eventId) {
-                    clearStreamingJob(queryClient, eventId, meta.chat_id);
+                    clearStreamingJob(queryClient, eventId, eventChatId || existingJob?.chatId);
+                    if (existingJob?.chatId && existingJob.chatId !== eventChatId) {
+                        removeVisibleStream(queryClient, eventId, existingJob.chatId);
+                    }
                     clearStallTimer(eventId);
                 }
+                const belongsToSuggestion = eventId === suggestJobIdRef.current
+                    && !isSuperseded(scope)
+                    && (!scope.chatId || isInCurrentOwner(scope, current))
+                    && (current.view !== 'play' || !isPrivateToDirector(scope));
+                if (!belongsToSuggestion) return;
+
                 const outputText = job.outputs?.[0]?.content ?? null;
                 if (outputText && outputText.trim()) {
                     setMessage(outputText);
                 } else {
                     toast.error('Suggestion came back empty — try again');
                 }
+                suggestJobIdRef.current = null;
                 setSuggestJobId(null);
                 return;
             }
 
-            const existingJob = getStreamingJob(queryClient, eventId);
-            const eventChatId = meta.chat_id || existingJob?.chatId;
-
             if (eventId) {
-                clearStreamingJob(queryClient, eventId, eventChatId);
+                clearStreamingJob(queryClient, eventId, eventChatId || existingJob?.chatId);
+                if (existingJob?.chatId && existingJob.chatId !== eventChatId) {
+                    removeVisibleStream(queryClient, eventId, existingJob.chatId);
+                }
                 clearStallTimer(eventId);
             }
 
-            // A background job completing must not refetch the transcript.
-            //
-            // Memory extraction carries the chat's own `chat_id`, so without
-            // this its completion invalidated the whole message list a second
-            // time per turn — a full refetch of the conversation after every
-            // reply, for a job that added no message at all.
-            if (meta.background) return;
-
-            if (eventChatId) {
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, eventChatId) });
-                // `exact: true` is load-bearing. The 3-element chat key is a
-                // *prefix* of the sub-queries
-                // (['world_vault','chats',id,'system-prompt' | 'jobs' |
-                // 'images' | 'branches']), so a plain invalidation refetched
-                // the full system-prompt assembly — character + lorebook +
-                // world state, plus the last MAX_CONTEXT_MESSAGES messages —
-                // after every completed chat job, for a payload the completion
-                // event cannot change. The jobs and images lists are named
-                // explicitly below because they are the sub-queries that do
-                // move when a job finishes.
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId), exact: true });
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId, 'jobs'), exact: true });
-                // The Director writes a trace per audited turn, and the
-                // `['llm','director-traces',id]` key was invalidated by nothing
-                // — not here, not by the evaluate mutation — so an open
-                // Decision Traces tab showed the traces from mount time until
-                // the manual Refresh button. `refetchOnWindowFocus` is off.
-                queryClient.invalidateQueries({ queryKey: DIRECTOR_TRACES_KEY(eventChatId) });
-                if (job.task_type === 'image') {
-                    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId, 'images'), exact: true });
-                }
-                // A chat completion is also where memory extraction runs: the
-                // backend scans the new exchange and writes character memories
-                // after the reply is stored. The memories list was not
-                // invalidated here, so a memory panel stayed stale until
-                // navigation — the panel did not show what the turn had just
-                // learned.
-                //
-                // Keyed on the CHARACTER, not the chat: the memories query is
-                // `['world_vault','memories',characterId]`
-                // (useMemories.js), so a chat id would prefix-match nothing
-                // and "fix" it with a no-op.
+            if (scope.isStateUpdater) {
+                refreshStatekeeper(job, scope);
+            } else if (meta.background || scope.background) {
                 const memoryCharacterId = meta.character_id || existingJob?.characterId;
-                if (memoryCharacterId) {
+                if (scope.jobSource === 'memory_extraction' && memoryCharacterId) {
                     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MEMORIES, memoryCharacterId), exact: true });
                 }
-            }
+                return;
+            } else if (!isSuperseded(scope) && eventChatId) {
+                const activeOwner = eventChatId === current.activeChatId;
+                const currentOwnerMatches = !activeOwner || isInCurrentOwner(scope, current);
+                if (currentOwnerMatches) {
+                    const authorOnly = isPrivateToDirector(scope);
+                    const ownerView = authorOnly ? 'director' : (activeOwner ? current.view : 'play');
+                    const isImage = job.task_type === 'image' || !!meta.image_context;
+                    const isText = ['llm', 'chat_reply', 'narrator'].includes(job.task_type)
+                        || ['chat_reply', 'narrator', 'prose'].includes(scope.jobKind);
 
-            if (eventChatId === activeChatId) {
-                const jobType = meta.workspace || job.task_type;
-                // The event's job dict has no top-level `type` (it carries
-                // `metadata`); reading `job.type` made both chat-TTS toasts
-                // unreachable.
-                if (meta.type === 'chat_tts') {
-                    toast.success('Speech generated!', { icon: '🎤' });
-                } else if (jobType === 'image' || meta.image_context) {
-                    toast.success('Image generated!', { icon: '🖼️' });
+                    if (isText || meta.type === 'chat_tts') {
+                        const authorHiddenFromPlay = authorOnly && current.view === 'play';
+                        if (authorHiddenFromPlay) {
+                            invalidateAuthorReaders(queryClient, { chatId: eventChatId, branchId: scope.branchId });
+                            if (Number(meta.elapsed_ticks) > 0) {
+                                const timelineId = scope.timelineId || (activeOwner ? current.timelineId : null);
+                                const worldId = scope.worldId || (activeOwner ? current.worldId : null);
+                                if (timelineId) {
+                                    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, 'scene', timelineId, 'play') });
+                                }
+                                queryClient.invalidateQueries({ queryKey: ['chronicle-recap', eventChatId, 'play'], exact: true });
+                                invalidateWorldList(queryClient, worldId);
+                            }
+                        } else {
+                            invalidateMessageReader(queryClient, {
+                                chatId: eventChatId,
+                                branchId: scope.branchId,
+                                view: ownerView,
+                            });
+                            if (isText) {
+                                invalidateOwnerReaders(queryClient, {
+                                    chatId: eventChatId,
+                                    timelineId: scope.timelineId || (activeOwner ? current.timelineId : null),
+                                    worldId: scope.worldId || (activeOwner ? current.worldId : null),
+                                    view: ownerView,
+                                });
+                            }
+                        }
+                        if (isText && !authorHiddenFromPlay) {
+                            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId, 'jobs'), exact: true });
+                            queryClient.invalidateQueries({ queryKey: DIRECTOR_TRACES_KEY(eventChatId) });
+                            const memoryCharacterId = meta.character_id || existingJob?.characterId;
+                            if (memoryCharacterId) {
+                                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MEMORIES, memoryCharacterId), exact: true });
+                            }
+                        }
+                    }
+
+                    if (isImage && (!authorOnly || current.view === 'director')) {
+                        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId), exact: true });
+                        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId, 'images'), exact: true });
+                    }
+
+                    if (activeOwner && canStreamJob(scope, current)) {
+                        if (meta.type === 'chat_tts') {
+                            toast.success('Speech generated!', { icon: '🎤' });
+                        } else if (isImage) {
+                            toast.success('Image generated!', { icon: '🖼️' });
+                        }
+                    }
                 }
             }
 
@@ -371,16 +598,6 @@ export function useChatStreaming({
                 setIsGeneratingScene(false);
             }
 
-            // A suggest-reply completes with nothing persisted, so its only
-            // client-visible end is this event — and until now there was no
-            // branch here. `suggestJobId` was cleared on JOB_FAILED and nothing
-            // else, so a SUCCESSFUL suggestion left the Suggest button disabled
-            // until the 120s safety timer fired, even though the suggestion was
-            // already sitting in the input box.
-            if (eventId === suggestJobIdRef.current) {
-                suggestJobIdRef.current = null;
-                setSuggestJobId(null);
-            }
         });
 
         const unsubError = subscribe(EventTypes.JOB_FAILED, (event) => {
@@ -389,22 +606,30 @@ export function useChatStreaming({
             const eventId = job.id ?? null;
             if (eventId) pendingStream.delete(eventId);
             const existingJob = getStreamingJob(queryClient, eventId);
-            const eventChatId = meta.chat_id || existingJob?.chatId;
+            const scope = resolveJobScope(job, existingJob);
+            const eventChatId = scope.chatId;
+            const visible = canStreamJob(scope, currentScopeRef.current);
 
-            if (eventId === suggestJobIdRef.current) setSuggestJobId(null);
+            if (eventId === suggestJobIdRef.current) {
+                suggestJobIdRef.current = null;
+                setSuggestJobId(null);
+            }
             if (eventId) {
-                clearStreamingJob(queryClient, eventId, eventChatId);
+                clearStreamingJob(queryClient, eventId, eventChatId || existingJob?.chatId);
+                if (existingJob?.chatId && existingJob.chatId !== eventChatId) {
+                    removeVisibleStream(queryClient, eventId, existingJob.chatId);
+                }
                 clearStallTimer(eventId);
             }
 
-            if (eventChatId) {
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, eventChatId) });
+            if (eventChatId && visible && !scope.background) {
+                invalidateMessageReader(queryClient, {
+                    chatId: eventChatId,
+                    branchId: scope.branchId,
+                    view: isPrivateToDirector(scope) ? 'director' : currentScopeRef.current.view,
+                });
             }
-            if (eventChatId === activeChatId) {
-                // A failed TTS job is not a failed reply: the assistant text is
-                // already in the thread. Telling the user "AI response failed"
-                // sent them to regenerate a reply that exists, and the reason the
-                // audio is missing was dropped.
+            if (eventChatId === activeChatId && visible && !scope.background) {
                 if (meta.type === 'chat_tts') {
                     toast.error(`Speech generation failed: ${job.error || 'unknown error'}`);
                 } else {
@@ -421,19 +646,26 @@ export function useChatStreaming({
 
         const unsubCancelled = subscribe(EventTypes.JOB_CANCELLED, (event) => {
             const job = getJob(event);
-            const meta = jobMetadata(job);
             const eventId = job.id ?? null;
             if (eventId) pendingStream.delete(eventId);
             const existingJob = getStreamingJob(queryClient, eventId);
-            const eventChatId = meta.chat_id || existingJob?.chatId;
+            const scope = resolveJobScope(job, existingJob);
+            const eventChatId = scope.chatId;
+            const visible = canStreamJob(scope, currentScopeRef.current);
 
-            if (eventId === suggestJobIdRef.current) setSuggestJobId(null);
+            if (eventId === suggestJobIdRef.current) {
+                suggestJobIdRef.current = null;
+                setSuggestJobId(null);
+            }
             if (eventId) {
-                clearStreamingJob(queryClient, eventId, eventChatId);
+                clearStreamingJob(queryClient, eventId, eventChatId || existingJob?.chatId);
+                if (existingJob?.chatId && existingJob.chatId !== eventChatId) {
+                    removeVisibleStream(queryClient, eventId, existingJob.chatId);
+                }
                 clearStallTimer(eventId);
             }
 
-            if (eventChatId === activeChatId) {
+            if (eventChatId === activeChatId && visible && !scope.background) {
                 toast('AI response cancelled', { icon: '🛑' });
             }
         });
@@ -444,7 +676,7 @@ export function useChatStreaming({
             unsubProgress(); unsubCompleted(); unsubError(); unsubCancelled();
             unsubCreated(); unsubUpdated(); unsubPostProcessing();
         };
-    }, [subscribe, activeChatId, queryClient, setMessage, setSuggestJobId, setSceneJobId, setIsGeneratingScene, suggestJobIdRef, sceneJobIdRef, armStallTimer, clearStallTimer]);
+    }, [subscribe, activeChatId, view, timelineId, worldId, queryClient, setMessage, setSuggestJobId, setSceneJobId, setIsGeneratingScene, suggestJobIdRef, sceneJobIdRef, armStallTimer, clearStallTimer]);
 
     return { armStallTimer, clearStallTimer };
 }

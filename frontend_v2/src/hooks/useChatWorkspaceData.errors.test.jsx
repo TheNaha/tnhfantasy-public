@@ -71,6 +71,7 @@ const args = {
     messagePageCount: 1,
     messageSearch: '',
     chatOffset: 0,
+    view: 'play',
 };
 
 function renderWorkspace() {
@@ -175,11 +176,19 @@ describe('the messages query limit is a pure function of messagePageCount', () =
         useSearchChats.mockReturnValue({ data: null, isError: false, error: null, refetch: vi.fn() });
     });
 
+    it('defaults message reads to the Play projection', () => {
+        renderHook(() => useChatWorkspaceData({ ...args, view: undefined }), { wrapper });
+        expect(useMessagesMock()).toHaveBeenLastCalledWith(
+            'chat-1',
+            expect.objectContaining({ view: 'play' })
+        );
+    });
+
     it('asks for one page of history per unit of the counter', () => {
         renderHook(() => useChatWorkspaceData({ ...args, messagePageCount: 1 }), { wrapper });
         expect(useMessagesMock()).toHaveBeenLastCalledWith(
             'chat-1',
-            expect.objectContaining({ limit: 100 })
+            expect.objectContaining({ limit: 100, view: 'play' })
         );
     });
 
@@ -187,7 +196,7 @@ describe('the messages query limit is a pure function of messagePageCount', () =
         renderHook(() => useChatWorkspaceData({ ...args, messagePageCount: 8 }), { wrapper });
         expect(useMessagesMock()).toHaveBeenLastCalledWith(
             'chat-1',
-            expect.objectContaining({ limit: 800 })
+            expect.objectContaining({ limit: 800, view: 'play' })
         );
     });
 });

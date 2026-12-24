@@ -243,10 +243,18 @@ def test_time_loop_rewind_preserves_persona_skills_and_injects_context(client, s
     assert "Runeblade" in chat.state_snapshot["inventory"]
     assert chat.state_snapshot["time_loop"]["loop_count"] == 1
 
-    # Verify context_builder injects Persona-only Time Loop Awareness
+    # Time-loop awareness is persona-only, not a secret block still sent to the actor.
+    actor_sections = build_system_prompt_sections(
+        character=char,
+        state_snapshot={**chat.state_snapshot, "scene_character_ids": [char.id]},
+        viewer=f"character:{char.id}",
+        session=session,
+    )
+    assert "The tower collapsed." not in str(actor_sections)
     sections = build_system_prompt_sections(
         character=char,
         state_snapshot=chat.state_snapshot,
+        viewer="persona",
         session=session,
     )
     loop_sections = [s for s in sections if s["key"] == "time_loop"]
@@ -307,12 +315,32 @@ def test_world_re_enrich_and_visual_cover_fallback(client, session):
     assert w_row["resolved_cover_image_path"] == "/images/pier.png"
     assert len(w_row["preview_avatars"]) == 1
 
-    # Re-enrich in place
-    re_resp = client.post(f"/api/v2/worlds/{world.id}/re-enrich")
+    # Preview is read-only; accepted proposals are applied explicitly.
+    re_resp = client.post(f"/api/v2/worlds/{world.id}/re-enrich", json={"use_ai": False})
     assert re_resp.status_code == 200, re_resp.text
-    re_data = re_resp.json()
-    assert re_data["personas_created"] == 1
-    assert re_data["scenarios_created"] == 2
+    preview = re_resp.json()
+    assert preview["base_revision"] == 0
+    assert preview["review_id"]
+    assert preview["proposals"]
+    scenario_proposals = [row for row in preview["proposals"] if row["op"] == "create" and row["kind"] == "scenario"]
+    assert [row["value"]["opening_message"] for row in scenario_proposals] == [
+        "The fog is thick tonight, {{user}}.",
+        "Meet me at the warehouse instead.",
+    ]
+
+    apply_resp = client.post(
+        f"/api/v2/worlds/{world.id}/re-enrich/apply",
+        json={
+            "base_revision": preview["base_revision"],
+            "review_id": preview["review_id"],
+            "proposals": preview["proposals"],
+        },
+    )
+    assert apply_resp.status_code == 200, apply_resp.text
+    applied = apply_resp.json()
+    assert applied["world_revision"] == 1
+    assert len(applied["created"].get("persona", [])) == 1
+    assert len(applied["created"].get("scenario", [])) == 2
 
     # Dashboard returns personas + enriched scenarios + resolved cover
     dash = client.get(f"/api/v2/worlds/{world.id}/dashboard").json()
@@ -322,4 +350,8 @@ def test_world_re_enrich_and_visual_cover_fallback(client, session):
     assert dash["scenarios"][0]["scenario_kind"] == "opening"
     assert dash["scenarios"][0]["location_id"] == loc.id
     assert dash["scenarios"][0]["suggested_persona_id"] == dash["personas"][0]["id"]
-
+    launch_resp = client.post(f"/api/v2/scenarios/{dash['scenarios'][0]['id']}/launch", json={"mode": "chat"})
+    assert launch_resp.status_code == 200, launch_resp.text
+    launch = launch_resp.json()
+    assert launch["mode"] == "chat"
+    assert launch["chat_id"] and launch["timeline_id"]

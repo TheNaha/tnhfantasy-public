@@ -270,12 +270,20 @@ def test_next_fallback_action_only_crosses_providers():
         {"provider_id": "a", "model_id": "m2"},
         {"provider_id": "b", "model_id": "m3"},
     ]
-    # Same provider is advanced inside provider_client, not here.
+    # Same-provider targets are skipped: back-to-back targets on the current
+    # provider must not hide the next cross-provider target.
+    assert next_fallback_action(
+        error_retryable=True,
+        targets=targets,
+        target_index=0,
+        current_provider_id="a",
+        fallback_enabled=True,
+    ) == {"target_index": 2, "provider_id": "b", "model_id": "m3"}
     assert (
         next_fallback_action(
             error_retryable=True,
             targets=targets,
-            target_index=0,
+            target_index=2,
             current_provider_id="a",
             fallback_enabled=True,
         )
