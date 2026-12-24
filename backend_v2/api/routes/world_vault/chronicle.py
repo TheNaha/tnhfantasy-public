@@ -295,11 +295,15 @@ async def _continue_passage(session, chat, req, prose, result):
     return job.id
 
 
+def _prose_is_editable(msg) -> bool:
+    meta = msg.message_metadata or {}
+    return bool(meta.get("book_only") or meta.get("skip_state_update"))
+
+
 def _check_prose_revision(msg, content):
     import re
 
-    meta = msg.message_metadata or {}
-    if meta.get("book_only") or meta.get("skip_state_update"):
+    if _prose_is_editable(msg):
         return
     if re.findall(r"\w+", content.casefold()) != re.findall(r"\w+", msg.content.casefold()):
         reason = "Start an alternative path before this passage to change what happened."
@@ -341,12 +345,10 @@ def restore_prose_revision(
     msg = session.get(Message, message_id)
     if not msg or msg.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
-    before = msg.model_copy(deep=True)
     try:
         restore_message_revision(msg, req.revision_index)
     except IndexError as exc:
         raise ValidationError("Invalid revision index") from exc
-    _check_prose_revision(before, msg.content)
     session.add(msg)
     session.commit()
     session.refresh(msg)
@@ -370,6 +372,11 @@ async def run_prose_ai_action(
     msg = session.get(Message, message_id)
     if not msg or msg.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
+    if not _prose_is_editable(msg):
+        # The result would be rejected by the prose PUT; refuse before paying
+        # for the LLM job.
+        reason = "Start an alternative path before this passage to change what happened."
+        raise WorldConflict(reason, field="draft", details={"conflicts": [{"field": "content", "reason": reason}]})
 
     prompt_blocks = app_config.get_system_prompt_blocks() or {}
     action_key = f"story_action_{req.action}"
@@ -685,6 +692,30 @@ def unpublish_chronicle(
     return {"chat_id": chat.id, "unpublished": True}
 
 
+def _chronicle_reader_messages(session: Session, chat: Chat) -> list[Message]:
+    """Reader-facing transcript for a published Chronicle.
+
+    Persona-visible rows plus authored prose passages (which are excluded from
+    play, hence absent from the audience model). Private, cutaway and rejected
+    material never reaches a public share link.
+    """
+    from services.world_knowledge import allows, message_audience
+
+    rows = history_at_head(session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False)
+    kept = []
+    for message in rows:
+        meta = message.message_metadata or {}
+        if meta.get("needs_review") or meta.get("rejected"):
+            continue
+        if meta.get("world_disposition") in ("superseded", "needs_review"):
+            continue
+        if meta.get("book_only") or meta.get("skip_state_update"):
+            kept.append(message)
+        elif allows(message_audience(message), "persona"):
+            kept.append(message)
+    return kept
+
+
 @router.get("/public/chronicles/{token}")
 def get_public_chronicle(
     token: str,
@@ -695,9 +726,7 @@ def get_public_chronicle(
     chat = session.exec(select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)).first()
     if not chat:
         raise NotFoundError("PublishedChronicle", token)
-    messages = history_at_head(
-        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
-    )
+    messages = _chronicle_reader_messages(session, chat)
     book = build_chronicle_book(session, chat, messages)
     book.pop("chat_id", None)
     return book
@@ -714,9 +743,7 @@ def download_public_chronicle_epub(
     chat = session.exec(select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)).first()
     if not chat:
         raise NotFoundError("PublishedChronicle", token)
-    messages = history_at_head(
-        session, chat, viewer="director", branch_id=chat.active_branch_id, limit=2000, tail=False
-    )
+    messages = _chronicle_reader_messages(session, chat)
     book = build_chronicle_book(session, chat, messages)
     epub_bytes = render_book_epub(book, prefer_novelized=prefer_novelized)
     slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in (chat.name or "chronicle")).strip("_") or "chronicle"

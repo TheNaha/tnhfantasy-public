@@ -2865,19 +2865,9 @@ def _context_catalog(session, world_id, snapshot, timeline_id, supplied=None) ->
         return catalog_at(session, world_id, revision, kinds=_CONTEXT_CATALOG_KINDS)
     except Exception as exc:
         logger.warning("context_catalog_failed world_id=%s timeline_id=%s error=%s", world_id, timeline_id, exc)
-        if timeline_id:
-            return {
-                "world_id": world_id,
-                "revision": None,
-                "characters": {},
-                "locations": {},
-                "scenarios": {},
-                "personas": {},
-                "lorebooks": {},
-                "lorebook_entries": {},
-                "edges": {},
-            }
-        return {}
+        # Never synthesize an empty catalog: downstream treats it as a real
+        # revision with no cast or lorebook, silently emptying the prompt.
+        raise
 
 
 def _context_character_allowed(session, character, catalog, world_id, timeline_id) -> bool:
@@ -3273,9 +3263,9 @@ def _history_at_owner_head(session, owner, workspace, *, viewer, limit, branch_i
                 chat = session.get(Chat, timeline.chat_id)
         except Exception as exc:
             logger.debug("shared_story_history_owner_unavailable: %s", exc)
-            return []
+            return None
     if chat is None:
-        return []
+        return None
     from services import chat_utils
 
     history_reader = getattr(chat_utils, "history_at_head", None)
@@ -3292,7 +3282,7 @@ def _history_at_owner_head(session, owner, workspace, *, viewer, limit, branch_i
         )
     except Exception as exc:
         logger.warning("active_context_history_failed chat_id=%s error=%s", getattr(chat, "id", None), exc)
-        return []
+        return None
 
 
 def _last_user_message(messages):
@@ -3848,7 +3838,7 @@ def story_context_kwargs(
 
     is_bucket = bool(getattr(world, "is_shared_bucket", False)) if world is not None else False
     explicit_prompt = overrides.get("system_prompt_override")
-    if explicit_prompt is None and viewer == "director":
+    if explicit_prompt is None:
         explicit_prompt = getattr(story, "system_prompt_override", None)
     kwargs: dict[str, Any] = {
         "lorebook_ids": lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None,
@@ -3858,7 +3848,7 @@ def story_context_kwargs(
         "world_id": getattr(world, "id", None) if world is not None else world_id,
         "active_timeline_id": timeline_id,
         "story_genre": getattr(story, "genre", None),
-        "story_memory": getattr(story, "memory", None) if viewer == "director" else None,
+        "story_memory": getattr(story, "memory", None),
         "story_pov": getattr(story, "pov", None),
         "story_scenario": story_scenario,
         "story_character_ids": None,
@@ -3872,8 +3862,7 @@ def story_context_kwargs(
         "world_name": getattr(world, "name", None) if world is not None and not is_bucket else None,
         "world_description": getattr(world, "description", None) if world is not None and not is_bucket else None,
         "system_prompt_override": explicit_prompt,
-        "append_system_prompt": overrides.get("append_system_prompt")
-        or (getattr(story, "append_system_prompt", None) if viewer == "director" else None),
+        "append_system_prompt": overrides.get("append_system_prompt") or getattr(story, "append_system_prompt", None),
         "agent_variant_prompt": overrides.get("agent_variant_prompt"),
         "viewer": viewer,
         "catalog": catalog,

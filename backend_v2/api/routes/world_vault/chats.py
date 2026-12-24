@@ -2065,7 +2065,21 @@ async def _send_message(
             except Exception as dir_exc:
                 logger.warning("send_message_director_eval_skipped", chat_id=chat_id, error=str(dir_exc))
 
-        require_origin(session, origin)
+        try:
+            require_origin(session, origin)
+        except ComfyError:
+            # The message was committed before the async director triage; a
+            # stale origin must not leave it behind without a reply job.
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "send_stale_origin_cleanup_failed",
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    error=str(cleanup_exc),
+                )
+            raise
         if request.directive and request.directive.strip():
             ctx_overrides["user_directive"] = request.directive.strip()
 
@@ -4435,7 +4449,20 @@ async def create_narrative_beat(
     if context_trace:
         metadata["context_trace"] = context_trace
 
-    require_origin(session, origin)
+    try:
+        require_origin(session, origin)
+    except ComfyError:
+        if steer_msg_id:
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, steer_msg_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "narrative_steer_stale_origin_cleanup_failed",
+                    chat_id=chat_id,
+                    message_id=steer_msg_id,
+                    error=str(cleanup_exc),
+                )
+        raise
     job = await submit_llm_job(session, workflow, metadata)
     await asyncio.to_thread(session.commit)
     return {

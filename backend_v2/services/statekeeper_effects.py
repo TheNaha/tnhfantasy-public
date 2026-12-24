@@ -508,6 +508,27 @@ def prepare_bound_update(
     dropped_keys = sorted(key for key in parsed_deltas if key not in permitted)
     deltas = {key: copy.deepcopy(value) for key, value in parsed_deltas.items() if key in permitted}
 
+    from services.world_knowledge import message_audience, scene_audience
+
+    source_audience = (
+        message_audience(source_message)
+        if source_message is not None
+        else list((source_beat.extra or {}).get("audience") or ["public"])
+        if source_beat is not None
+        else []
+    )
+    if not cutaway and source_message is not None:
+        # A prose commit whose audience excludes the persona is an off-screen
+        # cutaway even when the job did not flag one. Resolve that before the
+        # cutaway safety checks so they apply to this passage too.
+        active_character_keys = {f"character:{actor_id}" for actor_id in catalog.get("characters", {})}
+        source_audience = [
+            key for key in source_audience if key in ("persona", "public") or key in active_character_keys
+        ]
+        if not ({"persona", "public"} & set(source_audience)):
+            cutaway = True
+            cutaway_ids = [key.removeprefix("character:") for key in source_audience if key.startswith("character:")]
+
     roster = [
         actor_id
         for actor_id in snapshot.get("scene_character_ids", [])
@@ -516,7 +537,6 @@ def prepare_bound_update(
     if cutaway and set(cutaway_ids) & set(roster):
         return None, {"applied": False, "reason": "needs_review", "world_disposition": "needs_review"}
     snapshot["scene_character_ids"] = roster
-    from services.world_knowledge import message_audience, scene_audience
 
     if cutaway:
         audience = [f"character:{actor_id}" for actor_id in cutaway_ids]
@@ -531,27 +551,10 @@ def prepare_bound_update(
                     "activity": "Present in the off-screen scene",
                 }
             snapshot["npc_whereabouts"] = where
-    else:
-        audience = scene_audience(snapshot)
-    source_audience = (
-        message_audience(source_message)
-        if source_message is not None
-        else list((source_beat.extra or {}).get("audience") or ["public"])
-        if source_beat is not None
-        else []
-    )
-    if cutaway:
         audience_set = set(audience)
         source_audience = [key for key in source_audience if key in audience_set]
     else:
-        active_character_keys = {f"character:{actor_id}" for actor_id in catalog.get("characters", {})}
-        source_audience = [
-            key for key in source_audience if key in ("persona", "public") or key in active_character_keys
-        ]
-        if source_message is not None and "persona" not in source_audience:
-            cutaway = True
-            cutaway_ids = [key.removeprefix("character:") for key in source_audience if key.startswith("character:")]
-            audience = list(source_audience)
+        audience = scene_audience(snapshot)
     cutaway_fields = {
         "clock_minutes_delta",
         "npc_whereabouts",
