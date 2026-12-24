@@ -597,6 +597,14 @@ def time_jump(timeline_id: str, data: TimeJumpRequest, session: Session = Depend
         )
     else:
         requested_tick = before_values["tick"]
+    if data.location_id is not None:
+        from core.entities import Location
+        from services.world_ownership import assert_world_compatible
+
+        _jump_loc = session.get(Location, data.location_id)
+        if _jump_loc is None:
+            raise NotFoundError("Location", data.location_id)
+        assert_world_compatible(session, _jump_loc, timeline.world_id, kind="Location")
     requested_location_id = data.location_id if data.location_id is not None else before_values["location_id"]
     requested_location_label = (
         data.location_label.strip()
@@ -671,8 +679,8 @@ def time_jump(timeline_id: str, data: TimeJumpRequest, session: Session = Depend
         jump_day = commit.clock_day if commit.clock_day is not None else data.day
         jump_tick = commit.clock_tick if commit.clock_tick is not None else before_values["tick"]
         jump_phase = commit.clock_phase or before_values["phase"]
-        jump_location_id = data.location_id if data.location_id is not None else before_values["location_id"]
-        jump_location_label = (
+        jump_location_id = commit.clock_location_id
+        jump_location_label = commit.clock_location_label or (
             data.location_label.strip()
             if data.location_label and data.location_label.strip()
             else before_values["location_label"]
@@ -1147,7 +1155,7 @@ async def correct(
 
 class WorldPulseRequest(BaseModel):
     play_version: int | None = Field(default=None, ge=0)
-    minutes_elapsed: int = Field(default=60, ge=0)
+    minutes_elapsed: int = Field(default=60, ge=0, le=10080)
     target_phase: str | None = None
     reason: str = "Time passes"
     use_llm: bool = True
@@ -1317,6 +1325,8 @@ async def create_transfer_scenario(
         lorebook_ids = list(story.lorebook_ids or [])
         if not suggested_persona_id:
             suggested_persona_id = story.persona_id
+    if focal_character_id not in cast_ids:
+        focal_character_id = cast_ids[0] if cast_ids else None
 
     # Build a clean 'Previously on...' summary if not explicitly supplied
     handoff_summary = (data.handoff_summary or "").strip()

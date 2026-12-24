@@ -224,6 +224,9 @@ async def _enqueue_pipeline_workflow(ctx, job_service, workflow, metadata):
 
     await queue_manager.enqueue(job.id, task_type="llm")
     if not _require_current_origin(ctx):
+        cancel = getattr(job_service, "cancel_job", None)
+        if cancel is not None:
+            await cancel(job.id, reason="Origin changed before dispatch.")
         return None
     return job
 

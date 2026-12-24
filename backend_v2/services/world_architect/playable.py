@@ -240,6 +240,9 @@ def prepare_card_preview(blueprint: dict, *, initialize: bool) -> dict:
         "persona_archetypes",
     ):
         for index, row in enumerate(bp.get(group, [])):
+            if not isinstance(row, dict):
+                issues.append({"path": f"{group}.{index}", "level": "error", "message": "Expected a row object."})
+                continue
             for field, value in row.items():
                 if field.endswith("_ref") and value is not None and not isinstance(value, str):
                     issues.append(
@@ -277,7 +280,7 @@ def prepare_card_preview(blueprint: dict, *, initialize: bool) -> dict:
     if not world.get("art_prompts"):
         issue("world.art_prompts", "No artwork yet. Play does not need art.", "warning")
     cfg = world.get("calendar")
-    if initialize:
+    if initialize and (cfg is None or isinstance(cfg, dict)):
         normalized = _normalize_blueprint_calendar(cfg, world_name=world.get("name", ""))
         world["calendar"] = cfg = {**(cfg or {}), **normalized}
     cal = clock.resolve_calendar(SimpleNamespace(calendar=cfg))
@@ -374,6 +377,9 @@ def prepare_card_preview(blueprint: dict, *, initialize: bool) -> dict:
                 issue(ref, "Choose a valid place and phase for each routine.")
     connected = set()
     for idx, edge in enumerate(bp.get("location_connections", [])):
+        if not isinstance(edge, dict):
+            issue(f"location_connections.{idx}", "Expected a connection object.")
+            continue
         if not edge.get("selected", True):
             continue
         if initialize:
@@ -387,6 +393,9 @@ def prepare_card_preview(blueprint: dict, *, initialize: bool) -> dict:
     if len(places) > 1 and set(places) - connected:
         issue("location_connections", "Some places have no routes yet.", "warning")
     book = bp.get("lorebook") or {}
+    if not isinstance(book, dict):
+        issue("lorebook", "Expected a lorebook object.")
+        book = {}
     for i, row in enumerate(book.get("entries") or []):
         if not isinstance(row, dict):
             issue(f"lorebook.entries.{i}", "Expected a lore entry.")
@@ -419,6 +428,9 @@ def prepare_card_preview(blueprint: dict, *, initialize: bool) -> dict:
         issue("scenarios", "Select one primary opening.")
     for idx, sc in enumerate(openings):
         path = f"scenarios.{idx}"
+        if not isinstance(sc, dict):
+            issue(path, "Expected an opening object.")
+            continue
         if not _key(sc.get("id")) or sc["id"] in refs:
             issue(path, "Expected a unique opening reference.")
         else:

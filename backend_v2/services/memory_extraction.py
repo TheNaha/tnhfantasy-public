@@ -75,26 +75,13 @@ def memory_audience_from_tags(tags: list[str] | None) -> list[str] | None:
     return _normalise_audience(markers) or []
 
 
-def _catalog_ids(catalog: dict | None, kind: str) -> set[str] | None:
-    if catalog is None:
-        return None
-    if not isinstance(catalog, dict):
-        return set()
-    if kind not in catalog:
-        return None
-    rows = catalog.get(kind)
-    return set(rows) if isinstance(rows, dict) else set()
-
-
-def _catalog_allows_viewer(catalog: dict | None, viewer: str | None) -> bool:
-    if viewer in (None, "director", "persona", "public"):
-        return True
-    if not isinstance(viewer, str) or not viewer.startswith("character:"):
-        return False
-    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
-        return False
-    characters = _catalog_ids(catalog, "characters")
-    return characters is None or viewer.removeprefix("character:") in characters
+# Shared viewer-boundary helpers (single implementation in world_knowledge).
+from services.world_knowledge import (  # noqa: E402
+    catalog_allows_viewer as _catalog_allows_viewer,
+    catalog_ids as _catalog_ids,
+    memory_visible_to as _memory_visible_to,
+    message_is_excluded as _message_is_excluded,
+)
 
 
 def _catalog_at_chat_moment(session: Session, chat: Chat) -> dict:
@@ -110,40 +97,6 @@ def _catalog_at_chat_moment(session: Session, chat: Chat) -> dict:
     if not isinstance(snapshot, dict):
         return {"characters": {}}
     return catalog_at(session, chat.world_id, revision_of(snapshot), kinds=("character",))
-
-
-def _memory_visible_to(memory: CharacterMemory, *, viewer: str | None, catalog: dict | None) -> bool:
-    if viewer is None or viewer == "director":
-        return True
-    if not _catalog_allows_viewer(catalog, viewer):
-        return False
-    audience = memory_audience_from_tags(memory.tags)
-    characters = _catalog_ids(catalog, "characters")
-    if catalog is not None and characters is None:
-        return False
-    if (
-        audience is not None
-        and characters is not None
-        and any(key.startswith("character:") and key.removeprefix("character:") not in characters for key in audience)
-    ):
-        return False
-    if audience is None:
-        tags = memory.tags if isinstance(memory.tags, list) else []
-        return memory.timeline_id is None and memory.source_kind in (None, "canon") and "auto-extracted" not in tags
-    from services.world_knowledge import allows
-
-    return allows(audience, viewer)
-
-
-def _message_is_excluded(message: Message) -> bool:
-    meta = message.message_metadata if isinstance(message.message_metadata, dict) else {}
-    return bool(
-        meta.get("book_only")
-        or meta.get("skip_state_update")
-        or meta.get("needs_review")
-        or meta.get("rejected")
-        or meta.get("world_disposition") in ("book_only", "superseded", "needs_review")
-    )
 
 
 def _source_audience(messages: list[Message], *, catalog: dict | None = None) -> list[str] | None:

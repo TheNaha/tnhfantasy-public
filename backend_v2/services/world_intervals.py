@@ -233,8 +233,8 @@ def advance_interval(snap, catalog, calendar, elapsed_ticks, events, decisions):
             plan, status, reason = data
             if status and plan.pop("in_transit", None):
                 place_actor(snap, catalog, plan["actor_id"], None)
-            if _finish_plan(snap, catalog, calendar, events, plan, status, reason, decisions):
-                reserve(plan["actor_id"], tick)
+            _finish_plan(snap, catalog, calendar, events, plan, status, reason, decisions)
+            reserve(plan["actor_id"], tick)
         elif event == "travel":
             dest = catalog["locations"][data["destination"]]
             wc.update(location_id=dest.id, location=dest.name)

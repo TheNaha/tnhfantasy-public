@@ -2693,7 +2693,7 @@ def _apply_updater_result(
                     if (
                         not bound.cutaway
                         and actor is not None
-                        and getattr(actor, "presence_kind", None) in (None, "person")
+                        and getattr(actor, "presence_kind", None) in (None, "person", "entity")
                         and viewer in bound.source_audience
                     ):
                         memories_created = create_memories_from_extraction(

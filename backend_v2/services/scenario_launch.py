@@ -171,7 +171,6 @@ def stage_launch(session: Session, scenario: Scenario, req: LaunchScenarioReques
         snapshot["scene_character_ids"] = [c.id for c in speakers]
         if reviewed:
             snapshot["opening_context"] = text
-            snapshot["focal_card_id"] = focal.id if focal else None
         for c in speakers:
             snapshot.setdefault("npc_whereabouts", {})[c.name] = {
                 "location": label,

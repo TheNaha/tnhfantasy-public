@@ -20,54 +20,11 @@ from infrastructure.logging import get_logger
 logger = get_logger("rag_pipeline")
 
 
-def _catalog_ids(catalog: dict | None, key: str) -> set[str] | None:
-    """Return a catalog ID set, or None when this catalog does not constrain the kind."""
-    if catalog is None:
-        return None
-    if not isinstance(catalog, dict):
-        return set()
-    if key not in catalog:
-        return None
-    rows = catalog.get(key)
-    return set(rows) if isinstance(rows, dict) else set()
-
-
-def _catalog_allows_viewer(catalog: dict | None, viewer: str | None) -> bool:
-    if viewer in (None, "director", "persona", "public"):
-        return True
-    if not isinstance(viewer, str) or not viewer.startswith("character:"):
-        return False
-    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
-        return False
-    characters = _catalog_ids(catalog, "characters")
-    return characters is None or viewer.removeprefix("character:") in characters
-
-
-def _memory_visible_to(memory: CharacterMemory, *, viewer: str | None, catalog: dict | None) -> bool:
-    if viewer is None or viewer == "director":
-        return True
-    if not _catalog_allows_viewer(catalog, viewer):
-        return False
-    from services.memory_extraction import memory_audience_from_tags
-
-    audience = memory_audience_from_tags(memory.tags)
-    characters = _catalog_ids(catalog, "characters")
-    if catalog is not None and characters is None:
-        return False
-    if (
-        audience is not None
-        and characters is not None
-        and any(key.startswith("character:") and key.removeprefix("character:") not in characters for key in audience)
-    ):
-        return False
-    if audience is None:
-        # Authored canon is legacy-safe; an unscoped extracted memory may contain
-        # facts from a private passage and has no evidence-based viewer boundary.
-        tags = memory.tags if isinstance(memory.tags, list) else []
-        return memory.timeline_id is None and memory.source_kind in (None, "canon") and "auto-extracted" not in tags
-    from services.world_knowledge import allows
-
-    return allows(audience, viewer)
+from services.world_knowledge import (  # noqa: E402
+    catalog_allows_viewer as _catalog_allows_viewer,
+    catalog_ids as _catalog_ids,
+    memory_visible_to as _memory_visible_to,
+)
 
 
 def _is_postgres(session: Session) -> bool:

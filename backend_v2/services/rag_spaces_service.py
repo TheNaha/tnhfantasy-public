@@ -26,7 +26,6 @@ from core.entities import (
     EmbeddingSpace,
     EmbeddingVector,
     LorebookEntry,
-    Message,
     MessageRole,
     Timeline,
     TimelineEpisode,
@@ -38,26 +37,11 @@ from services.reranker_service import get_reranker_service, reranker_config
 logger = get_logger("rag_spaces_service")
 
 
-def _catalog_ids(catalog: dict | None, key: str) -> set[str] | None:
-    if catalog is None:
-        return None
-    if not isinstance(catalog, dict):
-        return set()
-    if key not in catalog:
-        return None
-    rows = catalog.get(key)
-    return set(rows) if isinstance(rows, dict) else set()
-
-
-def _catalog_allows_viewer(catalog: dict | None, viewer: str | None) -> bool:
-    if viewer is None or viewer in ("director", "persona", "public"):
-        return True
-    if not isinstance(viewer, str) or not viewer.startswith("character:"):
-        return False
-    if catalog is not None and "characters" not in catalog:
-        return False
-    characters = _catalog_ids(catalog, "characters")
-    return characters is None or viewer.removeprefix("character:") in characters
+from services.world_knowledge import (  # noqa: E402
+    catalog_allows_viewer as _catalog_allows_viewer,
+    catalog_ids as _catalog_ids,
+    message_is_excluded as _message_excluded_from_summary,
+)
 
 
 def _validated_audience(audience, catalog: dict | None) -> list[str] | None:
@@ -81,17 +65,6 @@ def _validated_audience(audience, catalog: dict | None) -> list[str] | None:
         if key not in result:
             result.append(key)
     return result
-
-
-def _message_excluded_from_summary(message: Message) -> bool:
-    meta = message.message_metadata if isinstance(message.message_metadata, dict) else {}
-    return bool(
-        meta.get("book_only")
-        or meta.get("skip_state_update")
-        or meta.get("needs_review")
-        or meta.get("rejected")
-        or meta.get("world_disposition") in ("superseded", "needs_review")
-    )
 
 
 def _legacy_episode_is_safe(

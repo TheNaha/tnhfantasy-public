@@ -516,8 +516,10 @@ def create_story(
     world_row = session.get(World, effective_world_id)
     anchor_clock = inherited_snapshot.get("world_clock", {})
     resolved_start_day = req.start_day if req.start_day is not None else anchor_clock.get("day")
-    resolved_start_tick = req.start_tick if req.start_tick is not None or req.start_phase else anchor_clock.get("tick")
     resolved_start_phase = (req.start_phase or "").strip() or anchor_clock.get("time_of_day")
+    resolved_start_tick = req.start_tick
+    if resolved_start_tick is None and not req.start_phase:
+        resolved_start_tick = anchor_clock.get("tick")
     start_loc_id = req.start_location_id or (
         req.location_ids[0] if req.location_ids else anchor_clock.get("location_id")
     )
@@ -542,6 +544,9 @@ def create_story(
     _explicit_phase = req.start_phase.strip() if isinstance(req.start_phase, str) and req.start_phase.strip() else None
     if _explicit_phase is not None:
         _timeline_service.validate_phase(world_row, _explicit_phase)
+        if resolved_start_tick is None:
+            _phase_cal = _timeline_service.resolve_calendar(world_row)
+            resolved_start_tick = _timeline_service.tick_of_phase(_phase_cal, _explicit_phase)
     if resolved_start_tick is not None:
         _cal = _timeline_service.resolve_calendar(world_row)
         if not 0 <= resolved_start_tick < _cal["ticks_per_day"]:
@@ -2779,9 +2784,17 @@ def write_beats(chapter: StoryChapter, session: Session, beats: list[dict]) -> l
     # commits' beat_ids; they render by summary. Never rewrite commits.
     if synced:
         _last = synced[-1]
-        _append_story_commit(
-            session, chapter, _last.get("id"), summary=(_last.get("content") or "")[:120] or "Beats rewritten"
-        )
+        try:
+            _append_story_commit(
+                session, chapter, _last.get("id"), summary=(_last.get("content") or "")[:120] or "Beats rewritten"
+            )
+        except Exception as exc:
+            logger.warning(
+                "story_timeline_commit_failed",
+                chapter_id=chapter.id,
+                beat_id=_last.get("id"),
+                error=str(exc),
+            )
     return synced
 
 
@@ -2896,9 +2909,19 @@ def append_beat(
     )
     beats = sync_from_rows(chapter, session)
     if beats:
-        _append_story_commit(
-            session, chapter, beats[-1].get("id"), summary=(content or "")[:120] or None, origin=origin
-        )
+        try:
+            _append_story_commit(
+                session, chapter, beats[-1].get("id"), summary=(content or "")[:120] or None, origin=origin
+            )
+        except Exception as exc:
+            # Timeline bookkeeping must never lose a beat write that was
+            # already persisted (and possibly paid for).
+            logger.warning(
+                "story_timeline_commit_failed",
+                chapter_id=chapter.id,
+                beat_id=beats[-1].get("id"),
+                error=str(exc),
+            )
     return beats[-1] if beats else None
 
 

@@ -1487,13 +1487,12 @@ async def _finalize_llm_job(
                 else _ts.CHAT_TURN_BASELINE_TICKS
             )
         )
-    if binding is not None and job_type == "chat_reply" and not job_meta.get("is_cutaway"):
+    episodic_chat_id = job_meta.get("chat_id")
+    if binding is not None and job_type == "chat_reply" and episodic_chat_id and not job_meta.get("is_cutaway"):
         from services.episodic_memory_service import compress_chat_episodes_if_needed
 
         try:
-            await compress_chat_episodes_if_needed(
-                play_session, job_meta["chat_id"], branch_id=job_meta.get("branch_id")
-            )
+            await compress_chat_episodes_if_needed(play_session, episodic_chat_id, branch_id=job_meta.get("branch_id"))
         except Exception as exc:
             play_session.rollback()
             logger.warning("episodic_compress_failed", job_id=job_id, error=str(exc))

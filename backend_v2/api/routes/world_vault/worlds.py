@@ -359,6 +359,8 @@ def get_world_dashboard(
         if req_tl.lower() == "latest":
             resume = timeline_service.resume_by_world(session, [world_id]).get(world_id)
             selected_tl = session.get(Timeline, resume["timeline_id"]) if resume else None
+            if selected_tl is None and world_timelines:
+                selected_tl = world_timelines[0]
         else:
             selected_tl = next((tl for tl in world_timelines if tl.id == req_tl), None)
             if selected_tl is None:

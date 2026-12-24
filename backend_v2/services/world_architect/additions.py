@@ -66,9 +66,10 @@ def pending_summary(revisions: list[WorldEnrichment]) -> dict:
     counts = Counter()
     fills = 0
     for change in revisions:
-        for kind, ids in change.changes["created"].items():
+        changes = change.changes or {}
+        for kind, ids in (changes.get("created") or {}).items():
             counts[kind] += len(ids)
-        fills += len(change.changes["filled"])
+        fills += len(changes.get("filled") or [])
     return {"created": dict(counts), "filled": fills, "versions": len(revisions)}
 
 
@@ -161,6 +162,9 @@ def apply_defaults(
     items = {o.get("id") for o in snapshot.get("objects") or [] if isinstance(o, dict)}
     plans = {p.get("id") for p in snapshot.get("npc_plans") or [] if isinstance(p, dict)}
     threads = {t.get("id") for t in snapshot.get("consequence_threads") or [] if isinstance(t, dict)}
+    clock = snapshot.get("world_clock") or {}
+    clock_day = clock.get("day") if type(clock.get("day")) is int else 1
+    clock_tick = clock.get("tick") if type(clock.get("tick")) is int else 0
     for revision in revisions:
         seed = deepcopy(revision.changes.get("seed") or {})
         seed["world_clock"] = snapshot["world_clock"]
@@ -190,6 +194,8 @@ def apply_defaults(
                 or (plan.object_id and plan.object_id not in items)
                 or (plan.thread_id and plan.thread_id not in threads)
                 or plan.status != "pending"
+                or not 0 <= plan.due_tick < calendar["ticks_per_day"]
+                or (plan.due_day, plan.due_tick) <= (clock_day, clock_tick)
             ):
                 continue
             snapshot.setdefault("npc_plans", []).append(plan.model_dump(exclude_none=True))

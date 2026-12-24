@@ -200,9 +200,11 @@ def _normalize_whereabouts(raw, catalog, snapshot, *, cutaway_ids, cutaway):
         location = locations[location_id]
         key = _row_key(actor, catalog)
         entry = {"location": location.name, "location_id": location_id, "activity": activity[:120]}
-        for field in ("day", "tick", "phase"):
+        for field in ("day", "tick"):
             if isinstance(value, dict) and type(value.get(field)) is int and value[field] >= 0:
                 entry[field] = value[field]
+        if isinstance(value, dict) and isinstance(value.get("phase"), str) and value["phase"].strip():
+            entry["phase"] = value["phase"].strip()[:40]
         accepted[key] = entry
     return accepted
 
@@ -513,7 +515,7 @@ def prepare_bound_update(
     source_audience = (
         message_audience(source_message)
         if source_message is not None
-        else list((source_beat.extra or {}).get("audience") or ["public"])
+        else list((source_beat.extra if isinstance(source_beat.extra, dict) else {}).get("audience") or ["public"])
         if source_beat is not None
         else []
     )
@@ -637,16 +639,6 @@ def prepare_bound_update(
     from services.scene_rules import activate_scene, emit
 
     snapshot = activate_scene(snapshot, catalog)
-    try:
-        whereabouts = _normalize_whereabouts(
-            deltas.pop("npc_whereabouts", None),
-            catalog,
-            snapshot,
-            cutaway_ids=cutaway_ids,
-            cutaway=cutaway,
-        )
-    except (ValidationError, WorldConflict):
-        return None, {"applied": False, "reason": "needs_review", "world_disposition": "needs_review"}
     schedules = _normalize_schedules(deltas.pop("npc_schedule_overrides", None), catalog, cutaway=cutaway)
     location_states = _normalize_location_states(
         deltas.pop("location_states", None),
@@ -680,7 +672,6 @@ def prepare_bound_update(
     living = {
         key: value
         for key, value in {
-            "npc_whereabouts": whereabouts,
             "npc_schedule_overrides": schedules,
             "world_flags": world_flags,
             "scene_extras": None if cutaway else deltas.pop("scene_extras", None),
@@ -797,6 +788,22 @@ def prepare_bound_update(
         )
     except (ValidationError, WorldConflict):
         return None, {"applied": False, "reason": "needs_review", "world_disposition": "needs_review"}
+
+    # Validate reported whereabouts against the snapshot *after* the validated
+    # operations: a passage may arrive a character and report their new place
+    # in the same extraction.
+    try:
+        whereabouts = _normalize_whereabouts(
+            deltas.pop("npc_whereabouts", None),
+            catalog,
+            snapshot,
+            cutaway_ids=cutaway_ids,
+            cutaway=cutaway,
+        )
+    except (ValidationError, WorldConflict):
+        return None, {"applied": False, "reason": "needs_review", "world_disposition": "needs_review"}
+    if whereabouts:
+        snapshot["npc_whereabouts"] = {**(snapshot.get("npc_whereabouts") or {}), **whereabouts}
 
     # A weather observation in Meanwhile is attached to its selected adopted
     # place, not copied into the player's current foreground weather.

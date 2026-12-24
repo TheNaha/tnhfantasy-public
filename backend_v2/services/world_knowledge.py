@@ -196,3 +196,67 @@ def visible_snapshot(snapshot: dict, *, viewer: str, catalog: dict) -> dict:
     if summary and allows(snap.get("scene_summary_audience"), viewer):
         out["scene_summary"] = summary
     return out
+
+
+# ---------------------------------------------------------------------------
+# Shared audience/catalog helpers. The memory extractor, RAG pipeline and
+# spatial RAG service all need the same viewer boundary; they had copies that
+# already diverged (book-only summaries, non-dict catalogs).
+# ---------------------------------------------------------------------------
+
+
+def catalog_ids(catalog, kind: str) -> set[str] | None:
+    """Return a catalog ID set, or None when this catalog does not constrain the kind."""
+    if catalog is None:
+        return None
+    if not isinstance(catalog, dict):
+        return set()
+    if kind not in catalog:
+        return None
+    rows = catalog.get(kind)
+    return set(rows) if isinstance(rows, dict) else set()
+
+
+def catalog_allows_viewer(catalog, viewer: str | None) -> bool:
+    if viewer in (None, "director", "persona", "public"):
+        return True
+    if not isinstance(viewer, str) or not viewer.startswith("character:"):
+        return False
+    if catalog is not None and (not isinstance(catalog, dict) or "characters" not in catalog):
+        return False
+    characters = catalog_ids(catalog, "characters")
+    return characters is None or viewer.removeprefix("character:") in characters
+
+
+def message_is_excluded(message) -> bool:
+    meta = message.message_metadata if isinstance(message.message_metadata, dict) else {}
+    return bool(
+        meta.get("book_only")
+        or meta.get("skip_state_update")
+        or meta.get("needs_review")
+        or meta.get("rejected")
+        or meta.get("world_disposition") in ("book_only", "superseded", "needs_review")
+    )
+
+
+def memory_visible_to(memory, *, viewer: str | None, catalog) -> bool:
+    from services.memory_extraction import memory_audience_from_tags
+
+    if viewer is None or viewer == "director":
+        return True
+    if not catalog_allows_viewer(catalog, viewer):
+        return False
+    audience = memory_audience_from_tags(memory.tags)
+    characters = catalog_ids(catalog, "characters")
+    if catalog is not None and characters is None:
+        return False
+    if (
+        audience is not None
+        and characters is not None
+        and any(key.startswith("character:") and key.removeprefix("character:") not in characters for key in audience)
+    ):
+        return False
+    if audience is None:
+        tags = memory.tags if isinstance(memory.tags, list) else []
+        return memory.timeline_id is None and memory.source_kind in (None, "canon") and "auto-extracted" not in tags
+    return allows(audience, viewer)
