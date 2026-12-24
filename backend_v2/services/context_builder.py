@@ -839,11 +839,6 @@ def build_system_prompt_sections(
         getattr(row, "id", None) != getattr(character, "id", None) for row in raw_characters
     ):
         raw_characters.insert(0, character)
-    if not raw_characters and story_character_ids and session is not None:
-        ids_to_load = [cid for cid in story_character_ids if cid]
-        raw_characters = (
-            list(session.exec(select(Character).where(Character.id.in_(ids_to_load))).all()) if ids_to_load else []
-        )
     if active_timeline_id:
         raw_characters = [
             row

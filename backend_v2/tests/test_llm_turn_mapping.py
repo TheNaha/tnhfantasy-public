@@ -12,7 +12,6 @@ stripped before the payload went out.
 property those four copies were supposed to have, asserted once.
 """
 
-
 from core.entities import Message, MessageKind, MessageRole
 from services.context_builder import llm_turn_for, speaker_context
 
@@ -104,17 +103,13 @@ class TestNarratorAndImageAreDialogueTurns:
         out of its place in the dialogue and appended to the end of the
         instructions, unmarked.
         """
-        turn = llm_turn_for(
-            _msg(MessageRole.SYSTEM, "The harbour goes quiet.", kind=MessageKind.NARRATOR)
-        )
+        turn = llm_turn_for(_msg(MessageRole.SYSTEM, "The harbour goes quiet.", kind=MessageKind.NARRATOR))
         assert turn["role"] == "assistant"
         assert turn["content"] == "[Narration] The harbour goes quiet."
 
     def test_an_image_turn_is_an_assistant_turn_with_a_label(self):
         """Same shape, so an illustration stays where it happened."""
-        turn = llm_turn_for(
-            _msg(MessageRole.SYSTEM, "[Scene illustration]", kind=MessageKind.IMAGE)
-        )
+        turn = llm_turn_for(_msg(MessageRole.SYSTEM, "[Scene illustration]", kind=MessageKind.IMAGE))
         assert turn == {"role": "assistant", "content": "[Scene] [Scene illustration]"}
 
     def test_a_legacy_narrator_row_without_kind_is_treated_the_same(self):
@@ -137,20 +132,20 @@ class TestNarratorAndImageAreDialogueTurns:
 
     def test_the_prefixes_are_configurable(self):
         cfg = {"label_speakers": True, "narrator_prefix": "*", "image_prefix": ""}
-        assert llm_turn_for(
-            _msg(MessageRole.SYSTEM, "Rain.", kind=MessageKind.NARRATOR), roleplay_config=cfg
-        ) == {"role": "assistant", "content": "* Rain."}
+        assert llm_turn_for(_msg(MessageRole.SYSTEM, "Rain.", kind=MessageKind.NARRATOR), roleplay_config=cfg) == {
+            "role": "assistant",
+            "content": "* Rain.",
+        }
         # An EMPTY prefix means "send it bare", not "prefix with nothing plus a
         # space" — which would put a stray space at the head of every turn.
-        assert llm_turn_for(
-            _msg(MessageRole.SYSTEM, "a picture", kind=MessageKind.IMAGE), roleplay_config=cfg
-        ) == {"role": "assistant", "content": "a picture"}
+        assert llm_turn_for(_msg(MessageRole.SYSTEM, "a picture", kind=MessageKind.IMAGE), roleplay_config=cfg) == {
+            "role": "assistant",
+            "content": "a picture",
+        }
 
     def test_dict_messages_are_supported(self):
         """The suggest and impersonate paths build from dicts, not rows."""
-        turn = llm_turn_for(
-            {"role": "system", "content": "Rain.", "kind": "narrator", "message_metadata": {}}
-        )
+        turn = llm_turn_for({"role": "system", "content": "Rain.", "kind": "narrator", "message_metadata": {}})
         assert turn == {"role": "assistant", "content": "[Narration] Rain."}
 
 
@@ -173,9 +168,12 @@ class TestSkippedTurns:
         assert llm_turn_for(_msg(MessageRole.USER, "")) is None
         assert llm_turn_for(_msg(MessageRole.SYSTEM, "")) is None
 
-    def test_an_unknown_role_is_dropped(self):
-        """`MessageRole.STORY` has no LLM channel and must not become one."""
-        assert llm_turn_for(_msg(MessageRole.STORY, "text")) is None
+    def test_a_story_turn_is_a_labelled_narrative_turn(self):
+        """Story prose reaches the model as labelled assistant narration."""
+        assert llm_turn_for(_msg(MessageRole.STORY, "text")) == {
+            "role": "assistant",
+            "content": "[NARRATIVE SCENE]\ntext",
+        }
 
 
 # ── the inverted perspective ─────────────────────────────────────────────────
@@ -190,11 +188,10 @@ class TestAsUserPerspective:
         swapped — a parameter here rather than a fifth copy of the if/elif.
         """
         assert llm_turn_for(_msg(MessageRole.USER, "I wave."), as_user=True) == {
-            "role": "assistant", "content": "I wave."
+            "role": "assistant",
+            "content": "I wave.",
         }
-        assert llm_turn_for(_msg(MessageRole.CHAR, "Hello."), as_user=True) == {
-            "role": "user", "content": "Hello."
-        }
+        assert llm_turn_for(_msg(MessageRole.CHAR, "Hello."), as_user=True) == {"role": "user", "content": "Hello."}
 
     def test_a_narration_stays_on_the_assistant_channel_either_way(self):
         """It is not the user's voice, whichever direction the roles run."""
@@ -234,4 +231,3 @@ class TestEveryCallSiteUsesIt:
             source = inspect.getsource(fn)
             assert "llm_turn_for(" in source, f"{fn.__name__} has an inline copy of the mapping"
             assert "MessageRole.CHAR" not in source
-

@@ -431,7 +431,7 @@ export default function EnrichWorldModal({
                                                         <div className="min-w-0 flex-1 space-y-3">
                                                             <div className="flex flex-wrap items-center gap-2">
                                                                 <h4 className="text-sm font-semibold text-[var(--atelier-text)]">{title}</h4>
-                                                                <span className="rounded-full border border-[var(--atelier-border)] px-2 py-0.5 text-[10px] uppercase tracking-wide text-[var(--atelier-text-secondary)]">
+                                                                <span className="rounded-full border border-[var(--atelier-border)] px-2 py-0.5 text-[11px] uppercase tracking-wide text-[var(--atelier-text-secondary)]">
                                                                     {proposal.op === 'fill' ? 'Fill a gap' : 'New addition'}
                                                                 </span>
                                                             </div>
@@ -445,11 +445,11 @@ export default function EnrichWorldModal({
                                                             )}
                                                             <div className="grid gap-3 md:grid-cols-2">
                                                                 <div className="min-w-0 rounded-lg border border-[color-mix(in_oklch,var(--atelier-border)_70%,transparent)] p-3">
-                                                                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--atelier-text-muted)]">Before</p>
+                                                                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--atelier-text-muted)]">Before</p>
                                                                     <ValuePreview value={before} />
                                                                 </div>
                                                                 <div className="min-w-0 rounded-lg border border-[color-mix(in_oklch,var(--atelier-accent)_25%,transparent)] bg-[color-mix(in_oklch,var(--atelier-accent-soft)_20%,transparent)] p-3">
-                                                                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--atelier-accent)]">After</p>
+                                                                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--atelier-accent)]">After</p>
                                                                     <ValuePreview value={proposal.value} />
                                                                 </div>
                                                             </div>

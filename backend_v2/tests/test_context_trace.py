@@ -92,15 +92,12 @@ class TestDigestShape:
 
     def test_an_assistant_turn_gets_a_preview_so_a_digest_is_readable(self):
         """The preview is what makes a turn recognisable as Bram or a narration."""
-        trace = _trace(
-            turns=[{"role": "assistant", "content": "Bram: The door is barred.", "_pinned": False}]
-        )
+        trace = _trace(turns=[{"role": "assistant", "content": "Bram: The door is barred.", "_pinned": False}])
         assert trace["turns"][0]["label"] == "Bram: The door is barred."
 
     def test_user_turn_has_preview(self):
         trace = _trace(turns=[{"role": "user", "content": "I knock.", "_pinned": False}])
         assert trace["turns"][0]["label"] == "I knock."
-
 
     def test_world_state_is_expected_and_not_reported_as_dropped(self):
         """It is derived state, rebuilt on every build."""
@@ -120,9 +117,7 @@ class TestDigestShape:
         assert trace["dropped"] == ["injected"]
 
     def test_truncation_is_declared_rather_than_looking_complete(self):
-        trace = _trace(
-            turns=[{"role": "user", "content": "x", "_pinned": False}] * (TRACE_TURN_LIMIT + 1)
-        )
+        trace = _trace(turns=[{"role": "user", "content": "x", "_pinned": False}] * (TRACE_TURN_LIMIT + 1))
         assert trace["truncated"] is True
         assert len(trace["turns"]) == TRACE_TURN_LIMIT
 
@@ -146,17 +141,18 @@ class TestTraceIsCaptured:
         )
         assert trace["v"] == 1
         assert trace["speakers"]["count"] == 1
-        # The system prompt leads, which is the whole context; the conversation
-        # follows it.
-        assert [t["role"] for t in trace["turns"]] == ["system", "user"]
+        # The static system prompt leads; the per-turn dynamic-tail system turn
+        # sits just before the latest user turn.
+        roles = [t["role"] for t in trace["turns"]]
+        assert roles[0] == "system"
+        assert roles[-1] == "user"
+        assert [r for r in roles if r != "system"] == ["user"]
 
     def test_no_trace_out_means_no_overhead_and_no_change(self, session, wired_engine):
         """The out-param default must be inert for every existing caller."""
         char, _chat = _seeded(session)
 
-        result = build_chat_context_with_sections(
-            session, [{"role": "user", "content": "I knock."}], characters=[char]
-        )
+        result = build_chat_context_with_sections(session, [{"role": "user", "content": "I knock."}], characters=[char])
         assert len(result) == 3
         # Still the three-tuple it always was, and no trace leaked into the
         # payload the provider receives.
@@ -165,9 +161,7 @@ class TestTraceIsCaptured:
 
 
 class TestTraceReachesTheMessage:
-    def test_the_job_metadata_carries_it_and_the_handler_stamps_it(
-        self, session, wired_engine
-    ):
+    def test_the_job_metadata_carries_it_and_the_handler_stamps_it(self, session, wired_engine):
         import asyncio
 
         import services.world_integration_service as wis
@@ -201,9 +195,7 @@ class TestTraceReachesTheMessage:
         assert reply.message_metadata.get("context_trace", {}).get("v") == 1
         assert reply.message_metadata["context_trace"]["turns"][0]["role"] == "user"
 
-    def test_a_trace_with_no_version_is_ignored_rather_than_stored(
-        self, session, wired_engine
-    ):
+    def test_a_trace_with_no_version_is_ignored_rather_than_stored(self, session, wired_engine):
         """A malformed blob must surface as a missing feature, not a UI crash."""
         import asyncio
 

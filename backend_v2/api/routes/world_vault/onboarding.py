@@ -775,7 +775,7 @@ class BatchOnboardingStartRequest(BaseModel):
 
 
 @router.post("/batch-start")
-async def batch_onboarding_start_endpoint(request: BatchOnboardingStartRequest):
+def batch_onboarding_start_endpoint(request: BatchOnboardingStartRequest):
     """Start or resume a background batch card enrichment queue with disk checkpoints."""
     from pathlib import Path
     from core.upload_validation import resolve_path_within

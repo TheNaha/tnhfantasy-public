@@ -140,16 +140,12 @@ def test_deleting_an_agent_removes_its_variants(client: TestClient, session: Ses
 
     assert _create_variant(client, agent_id, "owner_voice").status_code == 200
     session.expire_all()
-    assert session.exec(
-        select(AgentPromptVariant).where(AgentPromptVariant.agent_id == agent_id)
-    ).first() is not None
+    assert session.exec(select(AgentPromptVariant).where(AgentPromptVariant.agent_id == agent_id)).first() is not None
 
     deleted = client.delete(f"/api/v2/agents/{agent_id}")
     assert deleted.status_code == 200
     session.expire_all()
-    assert session.exec(
-        select(AgentPromptVariant).where(AgentPromptVariant.agent_id == agent_id)
-    ).first() is None
+    assert session.exec(select(AgentPromptVariant).where(AgentPromptVariant.agent_id == agent_id)).first() is None
 
 
 def test_simulation_can_preview_a_variant(client: TestClient, session: Session):
@@ -187,9 +183,7 @@ async def test_illustrator_agent_uses_active_variant_and_tools(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    profile = session.exec(
-        select(AgentProfile).where(AgentProfile.slug == "illustrator")
-    ).first()
+    profile = session.exec(select(AgentProfile).where(AgentProfile.slug == "illustrator")).first()
     if profile is None:
         profile = AgentProfile(
             id="test-illustrator",
@@ -204,15 +198,17 @@ async def test_illustrator_agent_uses_active_variant_and_tools(
         session.add(profile)
         session.commit()
 
-    session.add(AgentPromptVariant(
-        agent_id=profile.id,
-        slug="painterly_illustrator",
-        name="Painterly Illustrator",
-        description="Variant used to pin the illustrator prompt.",
-        system_prompt_template="Paint {{char}} in a painterly style.",
-        is_active=True,
-        temperature=0.4,
-    ))
+    session.add(
+        AgentPromptVariant(
+            agent_id=profile.id,
+            slug="painterly_illustrator",
+            name="Painterly Illustrator",
+            description="Variant used to pin the illustrator prompt.",
+            system_prompt_template="Paint {{char}} in a painterly style.",
+            is_active=True,
+            temperature=0.4,
+        )
+    )
     character = Character(
         id="char-illustrated",
         name="Seraphina",
@@ -230,15 +226,17 @@ async def test_illustrator_agent_uses_active_variant_and_tools(
     )
     session.add(character)
     session.add(chat)
-    session.add(Message(
-        chat_id=chat.id,
-        # On the branch the illustration is enqueued for: the Illustrator's
-        # transcript read is branch-scoped now (the branch's copies share the
-        # original's chat_id, so an unscoped read returned every thread).
-        branch_id="branch-1",
-        role=MessageRole.USER,
-        content="The storm breaks as I raise my blade.",
-    ))
+    session.add(
+        Message(
+            chat_id=chat.id,
+            # On the branch the illustration is enqueued for: the Illustrator's
+            # transcript read is branch-scoped now (the branch's copies share the
+            # original's chat_id, so an unscoped read returned every thread).
+            branch_id="branch-1",
+            role=MessageRole.USER,
+            content="The storm breaks as I raise my blade.",
+        )
+    )
     session.commit()
 
     from services.job_queue import queue_manager
@@ -266,7 +264,8 @@ async def test_illustrator_agent_uses_active_variant_and_tools(
     assert workflow["type"] == "illustrator"
     assert workflow["background"] is True
     assert workflow["temperature"] == 0.4
-    assert workflow["messages"][0]["content"] == "Paint Seraphina in a painterly style."
+    assert workflow["messages"][0]["content"].startswith("Paint Seraphina in a painterly style.")
+    assert "FRAMING RULE" in workflow["messages"][0]["content"]
     assert "silver hair" in workflow["messages"][1]["content"]
     assert "Obsidian Citadel" in workflow["messages"][1]["content"]
     assert "storm breaks" in workflow["messages"][1]["content"]

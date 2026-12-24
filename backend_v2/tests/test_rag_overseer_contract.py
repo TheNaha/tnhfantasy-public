@@ -131,10 +131,7 @@ def test_explicit_name_extractor_and_uncapped_token_budget(session, monkeypatch)
 
     assert _is_generic_or_title_char_name("Shy girlfriend") is True
     assert _is_generic_or_title_char_name("Yuna") is False
-    assert (
-        extract_explicit_character_name("# Yuna Identity\nName: Yuna\nAge: 19\nArchetype: Shy Girlfriend")
-        == "Yuna"
-    )
+    assert extract_explicit_character_name("# Yuna Identity\nName: Yuna\nAge: 19\nArchetype: Shy Girlfriend") == "Yuna"
     assert len(DEEP_LOREBOOK_DOMAINS) == 6
 
     monkeypatch.setattr(
@@ -164,7 +161,12 @@ def test_kv_cache_usage_parsing_and_static_prefix_stability(session):
     assert u_oai is not None and u_oai.cached_tokens == 8200
 
     u_anth = usage_from_anthropic(
-        {"input_tokens": 2000, "output_tokens": 300, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 400}
+        {
+            "input_tokens": 2000,
+            "output_tokens": 300,
+            "cache_read_input_tokens": 1500,
+            "cache_creation_input_tokens": 400,
+        }
     )
     assert u_anth is not None and u_anth.cached_tokens == 1500 and u_anth.cache_creation_tokens == 400
 
@@ -191,12 +193,14 @@ def test_kv_cache_usage_parsing_and_static_prefix_stability(session):
     _, ctx_turn1, _ = build_chat_context_with_sections(
         session,
         msgs,
+        characters=[ch],
         character_id=ch.id,
         state_snapshot={"weather": "Sunny", "character_mood": "Calm"},
     )
     _, ctx_turn2, _ = build_chat_context_with_sections(
         session,
         msgs,
+        characters=[ch],
         character_id=ch.id,
         state_snapshot={"weather": "Heavy Rain", "character_mood": "Nervous"},
     )
@@ -266,6 +270,3 @@ def test_scene_transition_narrator_and_promote_npc(client, session):
     assert body["character"]["name"] == "Kanno-san"
     session.refresh(chat)
     assert chat.state_snapshot["discovered_npcs"] == []
-
-
-

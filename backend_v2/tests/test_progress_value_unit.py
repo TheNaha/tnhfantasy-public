@@ -106,10 +106,7 @@ async def test_every_worker_emits_the_unit_this_relies_on():
     if not (root / "provider_core" / "models.py").exists():
         pytest.skip("remote_agent/provider_core tree not mounted in this environment")
     models = (root / "provider_core" / "models.py").read_text()
-    assert "value_unit" in models, (
-        "TaskEvent no longer declares value_unit, so it cannot be read off the "
-        "wire at all"
-    )
+    assert "value_unit" in models, "TaskEvent no longer declares value_unit, so it cannot be read off the wire at all"
 
 
 @pytest.mark.asyncio
@@ -119,9 +116,12 @@ async def test_in_process_engines_emit_the_unit_this_relies_on():
     produces, since the reducer takes a declared percent at face value."""
     from services.engines.base import translate_legacy_image_update
 
-    assert translate_legacy_image_update(
-        {"status": "progress", "value": 5, "max": 10}, "job-x"
-    ) == {"event": "progress", "job_id": "job-x", "value": 50, "value_unit": "percent"}
+    assert translate_legacy_image_update({"status": "progress", "value": 5, "max": 10}, "job-x") == {
+        "event": "progress",
+        "job_id": "job-x",
+        "value": 50,
+        "value_unit": "percent",
+    }
 
 
 class TestTheLegacyTranslatorDoesNotGuessTheUnit:
@@ -145,8 +145,7 @@ class TestTheLegacyTranslatorDoesNotGuessTheUnit:
 
         out = translate_legacy_image_update({"value": value}, "job-x")
         assert out["value"] == value, (
-            f"value={value!r} was rescaled, which is the fraction heuristic "
-            "firing on a percent producer's number"
+            f"value={value!r} was rescaled, which is the fraction heuristic firing on a percent producer's number"
         )
         assert out["value_unit"] == "percent"
 
@@ -159,9 +158,7 @@ class TestTheLegacyTranslatorDoesNotGuessTheUnit:
         the only way to turn a pair into a percentage."""
         from services.engines.base import translate_legacy_image_update
 
-        out = translate_legacy_image_update(
-            {"value": value, "max": max_v}, "job-x"
-        )
+        out = translate_legacy_image_update({"value": value, "max": max_v}, "job-x")
         assert out["value"] == round(value / max_v * 100)
         assert out["value_unit"] == "percent"
 
@@ -179,14 +176,11 @@ class TestTheLegacyTranslatorDoesNotGuessTheUnit:
         # the expression it removed, and a substring scan would match its prose.
         src = "\n".join(
             line
-            for line in inspect.getsource(
-                base_module.translate_legacy_image_update
-            ).splitlines()
+            for line in inspect.getsource(base_module.translate_legacy_image_update).splitlines()
             if not line.lstrip().startswith("#")
         )
         assert "value * 100" not in src, (
-            "the `value <= 1` fraction heuristic is back; a percent producer's "
-            "1% becomes 100% again"
+            "the `value <= 1` fraction heuristic is back; a percent producer's 1% becomes 100% again"
         )
         assert "value <= 1" not in src
 
@@ -220,6 +214,7 @@ class TestNonFiniteValuesAreZero:
         await reducer({"event": "progress", "value": float("inf"), "value_unit": "percent"})
         assert reducer.job_service.calls[-1]["progress"] == 0
 
+
 class TestBothHalvesAgree:
     """One rule, two call sites, and the guard that keeps them one rule.
 
@@ -236,11 +231,25 @@ class TestBothHalvesAgree:
     @pytest.mark.parametrize(
         "value,unit",
         [
-            (0, "percent"), (0.01, "percent"), (0.25, "percent"), (1, "percent"),
-            (1.5, "percent"), (2, "percent"), (42, "percent"), (99, "percent"),
-            (100, "percent"), (150, "percent"), (-5, "percent"),
-            (None, "percent"), ("nan", "percent"), ("x", "percent"),
-            (0.5, None), (1, None), (0, None), (1.0, None), (42, None),
+            (0, "percent"),
+            (0.01, "percent"),
+            (0.25, "percent"),
+            (1, "percent"),
+            (1.5, "percent"),
+            (2, "percent"),
+            (42, "percent"),
+            (99, "percent"),
+            (100, "percent"),
+            (150, "percent"),
+            (-5, "percent"),
+            (None, "percent"),
+            ("nan", "percent"),
+            ("x", "percent"),
+            (0.5, None),
+            (1, None),
+            (0, None),
+            (1.0, None),
+            (42, None),
         ],
     )
     def test_socket_and_client_halves_return_the_same_integer(self, value, unit):
@@ -255,20 +264,26 @@ class TestBothHalvesAgree:
 
         source = inspect.getsource(_ImageReducer.__call__)
         assert "coerce_worker_percent" in source
-        assert 'value_unit' in source
+        assert "value_unit" in source
         assert "val * 100" not in source, "the local heuristic must be gone"
 
 
 @pytest.mark.asyncio
-async def test_preview_timer_decoupled_from_progress(reducer):
-    """Progress frames must emit immediately while preview frames are rate-bounded."""
-    # Progress frames arrive rapidly
+async def test_preview_timer_decoupled_from_progress(reducer, monkeypatch):
+    """Progress emits on its own 5 Hz budget while previews stay rate-bounded."""
+    now = [100.0]
+    monkeypatch.setattr("services.provider_client.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("services.provider_client.time.perf_counter", lambda: now[0])
+
+    # Progress frames arrive faster than the 0.2s persist budget.
     for i in range(1, 6):
+        now[0] += 0.25
         await reducer({"event": "progress", "value": i * 10, "value_unit": "percent"})
     assert len(reducer.job_service.calls) == 5
     assert reducer.job_service.calls[-1]["progress"] == 50
 
     # First preview frame emits
+    now[0] += 0.25
     await reducer({"event": "preview", "preview": "frame_1"})
     assert len(reducer.job_service.calls) == 6
     assert reducer.job_service.calls[-1]["event_extra"]["preview"] == "frame_1"
@@ -277,7 +292,8 @@ async def test_preview_timer_decoupled_from_progress(reducer):
     await reducer({"event": "preview", "preview": "frame_2"})
     assert len(reducer.job_service.calls) == 6
 
-    # Progress continues immediately
+    # Progress continues on its own budget
+    now[0] += 0.25
     await reducer({"event": "progress", "value": 60, "value_unit": "percent"})
     assert len(reducer.job_service.calls) == 7
     assert reducer.job_service.calls[-1]["progress"] == 60

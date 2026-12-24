@@ -1739,6 +1739,7 @@ def open_story_on_timeline(
                 select(StoryChapter)
                 .where(StoryChapter.story_id == existing_story.id)
                 .order_by(StoryChapter.chapter_number.desc())
+                .limit(1)
             ).first()
             return {
                 "shared": True,
@@ -1982,7 +1983,10 @@ async def commit_story_chapter_to_timeline(
         session.get(StoryChapter, data.chapter_id)
         if data.chapter_id
         else session.exec(
-            select(StoryChapter).where(StoryChapter.story_id == story.id).order_by(StoryChapter.chapter_number.desc())
+            select(StoryChapter)
+            .where(StoryChapter.story_id == story.id)
+            .order_by(StoryChapter.chapter_number.desc())
+            .limit(1)
         ).first()
     )
     if not chapter or chapter.story_id != story.id:

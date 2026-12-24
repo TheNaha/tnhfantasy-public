@@ -49,9 +49,11 @@ def message_audience(message) -> list[str]:
         return [v for v in _keys(meta.get("audience")) if v.startswith("character:")]
     if "audience" in meta:
         return _keys(meta["audience"])
-    # Legacy dialogue only proves one speaker heard it. Membership today is not evidence.
+    # Legacy rows predate audience tracking: everyone in the chat saw them, so
+    # they stay visible to every viewer (a character viewer would otherwise
+    # lose every pre-upgrade user turn).
     who = getattr(message, "character_id", None)
-    return ["persona", *([f"character:{who}"] if who else [])]
+    return ["public", *([f"character:{who}"] if who else [])]
 
 
 def visible_messages(messages: list, *, viewer: str) -> list:
